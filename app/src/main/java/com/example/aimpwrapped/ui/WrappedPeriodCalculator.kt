@@ -260,14 +260,29 @@ object WrappedPeriodCalculator {
         cal.set(Calendar.MILLISECOND, 0)
     }
 
+    @Volatile
+    var useMinutesOnly: Boolean = true
+
     fun formatDuration(durationMs: Long): String {
-        val totalSeconds = (durationMs / 1000L).coerceAtLeast(0L)
+        val safeMs = durationMs.coerceAtLeast(0L)
+        if (useMinutesOnly) {
+            if (safeMs == 0L) return "0 min"
+            if (safeMs < 60_000L) return "${safeMs / 1000L} s"
+            val totalMinutes = safeMs / 60_000L
+            val formattedMin = String.format(java.util.Locale.FRANCE, "%,d", totalMinutes)
+                .replace('\u00A0', ' ')
+                .replace('\u202F', ' ')
+            return "$formattedMin min"
+        }
+
+        val totalSeconds = safeMs / 1000L
         val hours = totalSeconds / 3600L
         val minutes = (totalSeconds % 3600L) / 60L
         val seconds = totalSeconds % 60L
         return when {
-            hours > 0L -> String.format(Locale.FRENCH, "%d h %02d min %02d s", hours, minutes, seconds)
-            minutes > 0L -> String.format(Locale.FRENCH, "%d min %02d s", minutes, seconds)
+            hours > 0L && minutes > 0L -> "$hours h $minutes min"
+            hours > 0L -> "$hours h"
+            minutes > 0L -> "$minutes min"
             else -> "$seconds s"
         }
     }

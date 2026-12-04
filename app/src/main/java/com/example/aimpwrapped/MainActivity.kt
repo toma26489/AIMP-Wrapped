@@ -81,6 +81,8 @@ class MainActivity : AppCompatActivity() {
     private var pendingArtTargetArtist: String? = null
 
     private var currentHeroTopTrack: TrackEntity? = null
+    private var latestSortedArtists: List<ArtistStat> = emptyList()
+    private var latestSinceDurationMs: Long = 0L
     private var equalizerAnimatorSet: AnimatorSet? = null
     private var isUserSeekingHero = false
     private var lastDisplayedTotalPlays = -1
@@ -161,6 +163,7 @@ class MainActivity : AppCompatActivity() {
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
 
+        initDurationUnitPreference()
         AlbumArtStorage.purgeLegacyPlaceholderCacheIfNeeded(this)
         applyEdgeToEdgeInsets()
         initSinceDate()
@@ -192,6 +195,31 @@ class MainActivity : AppCompatActivity() {
         equalizerAnimatorSet?.cancel()
         TopTrackAudioPlayer.stop()
         super.onDestroy()
+    }
+
+    private fun initDurationUnitPreference() {
+        val useMinutes = prefs.getBoolean(KEY_DURATION_IN_MINUTES, true)
+        WrappedPeriodCalculator.useMinutesOnly = useMinutes
+        updateDurationUnitBadge(useMinutes)
+    }
+
+    private fun setDurationUnit(useMinutes: Boolean) {
+        WrappedPeriodCalculator.useMinutesOnly = useMinutes
+        prefs.edit().putBoolean(KEY_DURATION_IN_MINUTES, useMinutes).apply()
+        updateDurationUnitBadge(useMinutes)
+
+        binding.tvSinceDuration.text = WrappedPeriodCalculator.formatDuration(latestSinceDurationMs)
+        val byDuration = sortModeFlow.value == SORT_DURATION
+        renderHeroTopTrack(currentHeroTopTrack, byDuration)
+        renderTop3Artists(latestSortedArtists, byDuration)
+        refreshHabitsCard()
+        trackAdapter.notifyDataSetChanged()
+        artistAdapter.notifyDataSetChanged()
+        wrappedAdapter.notifyDataSetChanged()
+    }
+
+    private fun updateDurationUnitBadge(useMinutes: Boolean) {
+        binding.btnToggleDurationUnit.text = if (useMinutes) "Minutes ⇄" else "Heures ⇄"
     }
 
     private fun runHomeEntranceAnimation() {
@@ -355,12 +383,14 @@ class MainActivity : AppCompatActivity() {
             showSettingsAndBackupDialog()
         }
 
-        // Navigation 3 onglets en bas
         binding.navTabHome.setOnClickListener { switchMainSection(SECTION_HOME) }
         binding.navTabRankings.setOnClickListener { switchMainSection(SECTION_RANKINGS) }
         binding.navTabWrapped.setOnClickListener { switchMainSection(SECTION_WRAPPED) }
 
-        // Accueil : toucher la carte temps de lecture ouvre le sélecteur de date
+        binding.btnToggleDurationUnit.setOnClickListener {
+            setDurationUnit(!WrappedPeriodCalculator.useMinutesOnly)
+        }
+
         binding.cardSinceDuration.setOnClickListener {
             openSinceDatePicker()
         }
@@ -391,7 +421,6 @@ class MainActivity : AppCompatActivity() {
             }
         })
 
-        // Mini-lecteur flottant
         binding.btnMiniPlayPause.setOnClickListener {
             val state = TopTrackAudioPlayer.playbackStateFlow.value
             if (state.isPlaying) {
@@ -405,7 +434,6 @@ class MainActivity : AppCompatActivity() {
             TopTrackAudioPlayer.stop()
         }
 
-        // Onglet Classements : sous-onglets Titres / Artistes + bouton de tri unique
         binding.btnSubTabTracks.setOnClickListener {
             switchRankingsSubTab(SUBTAB_TRACKS)
         }
@@ -433,7 +461,6 @@ class MainActivity : AppCompatActivity() {
         binding.rvRankings.layoutManager = LinearLayoutManager(this)
         binding.rvRankings.adapter = trackAdapter
 
-        // Onglet Wrapped : filtres compacts
         binding.chipWrappedAll.setOnClickListener { setWrappedCategoryFilter(null) }
         binding.chipWrappedSeasons.setOnClickListener { setWrappedCategoryFilter(PeriodCategory.SEASON) }
         binding.chipWrappedMonths.setOnClickListener { setWrappedCategoryFilter(PeriodCategory.MONTH) }
@@ -554,6 +581,18 @@ class MainActivity : AppCompatActivity() {
         dialog.setContentView(sheetBinding.root)
         dialog.behavior.state = BottomSheetBehavior.STATE_EXPANDED
 
+        updateSheetUnitSelection(sheetBinding, WrappedPeriodCalculator.useMinutesOnly)
+
+        sheetBinding.btnSheetUnitMinutes.setOnClickListener {
+            setDurationUnit(true)
+            updateSheetUnitSelection(sheetBinding, true)
+        }
+
+        sheetBinding.btnSheetUnitHours.setOnClickListener {
+            setDurationUnit(false)
+            updateSheetUnitSelection(sheetBinding, false)
+        }
+
         sheetBinding.tvSheetAutoBackupStatus.text = latestBackupStatusText
 
         sheetBinding.btnSheetRunAutoBackup.setOnClickListener {
@@ -578,6 +617,28 @@ class MainActivity : AppCompatActivity() {
         }
 
         dialog.show()
+    }
+
+    private fun updateSheetUnitSelection(sheetBinding: DialogSettingsBackupBinding, useMinutes: Boolean) {
+        val green = ContextCompat.getColor(this, R.color.wrapped_green)
+        val darkBg = ContextCompat.getColor(this, R.color.bg_primary)
+        val secondary = ContextCompat.getColor(this, R.color.text_secondary)
+
+        if (useMinutes) {
+            sheetBinding.btnSheetUnitMinutes.setBackgroundResource(R.drawable.bg_pill_badge)
+            sheetBinding.btnSheetUnitMinutes.backgroundTintList = ColorStateList.valueOf(green)
+            sheetBinding.btnSheetUnitMinutes.setTextColor(darkBg)
+
+            sheetBinding.btnSheetUnitHours.background = null
+            sheetBinding.btnSheetUnitHours.setTextColor(secondary)
+        } else {
+            sheetBinding.btnSheetUnitHours.setBackgroundResource(R.drawable.bg_pill_badge)
+            sheetBinding.btnSheetUnitHours.backgroundTintList = ColorStateList.valueOf(green)
+            sheetBinding.btnSheetUnitHours.setTextColor(darkBg)
+
+            sheetBinding.btnSheetUnitMinutes.background = null
+            sheetBinding.btnSheetUnitMinutes.setTextColor(secondary)
+        }
     }
 
     private fun refreshWrappedArchive() {
@@ -958,6 +1019,7 @@ class MainActivity : AppCompatActivity() {
                     sinceTimestampFlow
                         .flatMapLatest { since -> trackDao.observeStatsSince(since) }
                         .collect { stats ->
+                            latestSinceDurationMs = stats.totalDurationMs
                             binding.tvSinceDuration.text = WrappedPeriodCalculator.formatDuration(stats.totalDurationMs)
                             binding.tvSincePlaysCount.text = "${formatPlays(stats.playCount)} sur la période"
                         }
@@ -975,7 +1037,6 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
 
-                // Synchronisation du lecteur principal + mini-lecteur flottant
                 launch {
                     TopTrackAudioPlayer.playbackStateFlow.collect { state ->
                         val hasActiveTrack = state.activeTrackKey != null && state.title.isNotEmpty()
@@ -1020,6 +1081,7 @@ class MainActivity : AppCompatActivity() {
                     ) { artists, sortMode, _ ->
                         sortArtists(artists, sortMode) to sortMode
                     }.collect { (sortedArtists, sortMode) ->
+                        latestSortedArtists = sortedArtists
                         renderTop3Artists(sortedArtists, sortMode == SORT_DURATION)
                     }
                 }
@@ -1288,5 +1350,6 @@ class MainActivity : AppCompatActivity() {
         private const val SORT_PLAYS = 0
         private const val SORT_DURATION = 1
         private const val KEY_SINCE_TIMESTAMP = "since_timestamp_ms"
+        private const val KEY_DURATION_IN_MINUTES = "duration_in_minutes"
     }
 }
