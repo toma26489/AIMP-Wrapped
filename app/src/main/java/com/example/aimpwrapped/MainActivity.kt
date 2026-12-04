@@ -45,6 +45,7 @@ import com.example.aimpwrapped.databinding.ActivityMainBinding
 import com.example.aimpwrapped.databinding.DialogListeningHabitsBinding
 import com.example.aimpwrapped.databinding.DialogSettingsBackupBinding
 import com.example.aimpwrapped.databinding.DialogWrappedStoryBinding
+import com.example.aimpwrapped.databinding.ItemHomeArtistRowBinding
 import com.example.aimpwrapped.databinding.ItemStoryTrackBinding
 import com.example.aimpwrapped.ui.AlbumArtStorage
 import com.example.aimpwrapped.ui.ArtistAdapter
@@ -86,6 +87,7 @@ class MainActivity : AppCompatActivity() {
     private var latestSortedArtists: List<ArtistStat> = emptyList()
     private var latestSinceDurationMs: Long = 0L
     private var earliestDayStartMs: Long = 0L
+    private var quickTopLimit: Int = 3
     private var equalizerAnimatorSet: AnimatorSet? = null
     private var isUserSeekingHero = false
     private var lastDisplayedTotalPlays = -1
@@ -167,6 +169,7 @@ class MainActivity : AppCompatActivity() {
         setContentView(binding.root)
 
         initDurationUnitPreference()
+        initQuickTopLimitPreference()
         AlbumArtStorage.purgeLegacyPlaceholderCacheIfNeeded(this)
         applyEdgeToEdgeInsets()
         initSinceDate()
@@ -206,6 +209,20 @@ class MainActivity : AppCompatActivity() {
         updateDurationUnitBadge(useMinutes)
     }
 
+    private fun initQuickTopLimitPreference() {
+        val saved = prefs.getInt(KEY_QUICK_TOP_LIMIT, 3)
+        quickTopLimit = if (saved in listOf(3, 5, 10)) saved else 3
+        binding.tvTopArtistsTitle.text = "Top $quickTopLimit Artistes"
+    }
+
+    private fun setQuickTopLimit(limit: Int) {
+        val normalized = if (limit in listOf(3, 5, 10)) limit else 3
+        quickTopLimit = normalized
+        prefs.edit().putInt(KEY_QUICK_TOP_LIMIT, normalized).apply()
+        binding.tvTopArtistsTitle.text = "Top $normalized Artistes"
+        renderTopArtists(latestSortedArtists, sortModeFlow.value == SORT_DURATION)
+    }
+
     private fun setDurationUnit(useMinutes: Boolean) {
         WrappedPeriodCalculator.useMinutesOnly = useMinutes
         prefs.edit().putBoolean(KEY_DURATION_IN_MINUTES, useMinutes).apply()
@@ -214,7 +231,7 @@ class MainActivity : AppCompatActivity() {
         binding.tvSinceDuration.text = WrappedPeriodCalculator.formatDuration(latestSinceDurationMs)
         val byDuration = sortModeFlow.value == SORT_DURATION
         renderHeroTopTrack(currentHeroTopTrack, byDuration)
-        renderTop3Artists(latestSortedArtists, byDuration)
+        renderTopArtists(latestSortedArtists, byDuration)
         refreshHabitsCard()
         trackAdapter.notifyDataSetChanged()
         artistAdapter.notifyDataSetChanged()
@@ -607,6 +624,7 @@ class MainActivity : AppCompatActivity() {
         dialog.behavior.state = BottomSheetBehavior.STATE_EXPANDED
 
         updateSheetUnitSelection(sheetBinding, WrappedPeriodCalculator.useMinutesOnly)
+        updateSheetTopLimitSelection(sheetBinding, quickTopLimit)
 
         sheetBinding.btnSheetUnitMinutes.setOnClickListener {
             setDurationUnit(true)
@@ -616,6 +634,21 @@ class MainActivity : AppCompatActivity() {
         sheetBinding.btnSheetUnitHours.setOnClickListener {
             setDurationUnit(false)
             updateSheetUnitSelection(sheetBinding, false)
+        }
+
+        sheetBinding.btnSheetTop3.setOnClickListener {
+            setQuickTopLimit(3)
+            updateSheetTopLimitSelection(sheetBinding, 3)
+        }
+
+        sheetBinding.btnSheetTop5.setOnClickListener {
+            setQuickTopLimit(5)
+            updateSheetTopLimitSelection(sheetBinding, 5)
+        }
+
+        sheetBinding.btnSheetTop10.setOnClickListener {
+            setQuickTopLimit(10)
+            updateSheetTopLimitSelection(sheetBinding, 10)
         }
 
         sheetBinding.tvSheetAutoBackupStatus.text = latestBackupStatusText
@@ -663,6 +696,29 @@ class MainActivity : AppCompatActivity() {
 
             sheetBinding.btnSheetUnitMinutes.background = null
             sheetBinding.btnSheetUnitMinutes.setTextColor(secondary)
+        }
+    }
+
+    private fun updateSheetTopLimitSelection(sheetBinding: DialogSettingsBackupBinding, limit: Int) {
+        val green = ContextCompat.getColor(this, R.color.wrapped_green)
+        val darkBg = ContextCompat.getColor(this, R.color.bg_primary)
+        val secondary = ContextCompat.getColor(this, R.color.text_secondary)
+
+        val options = listOf(
+            sheetBinding.btnSheetTop3 to 3,
+            sheetBinding.btnSheetTop5 to 5,
+            sheetBinding.btnSheetTop10 to 10
+        )
+
+        for ((view, value) in options) {
+            if (value == limit) {
+                view.setBackgroundResource(R.drawable.bg_pill_badge)
+                view.backgroundTintList = ColorStateList.valueOf(green)
+                view.setTextColor(darkBg)
+            } else {
+                view.background = null
+                view.setTextColor(secondary)
+            }
         }
     }
 
@@ -880,21 +936,22 @@ class MainActivity : AppCompatActivity() {
         isAutomatic: Boolean,
         onDismiss: (() -> Unit)?
     ) {
+        val limit = quickTopLimit
         val byDuration = sortModeFlow.value == SORT_DURATION
         val orderedArtists = if (byDuration) {
             summary.topArtists.sortedWith(
                 compareByDescending<ArtistStat> { it.totalDurationMs }.thenByDescending { it.totalPlays }
-            ).take(3)
+            ).take(limit)
         } else {
-            summary.topArtists.take(3)
+            summary.topArtists.take(limit)
         }
 
         val orderedTracks = if (byDuration) {
             summary.topTracks.sortedWith(
                 compareByDescending<TrackEntity> { it.totalDurationMs }.thenByDescending { it.playCount }
-            ).take(5)
+            ).take(limit)
         } else {
-            summary.topTracks.take(5)
+            summary.topTracks.take(limit)
         }
 
         val dialog = BottomSheetDialog(this)
@@ -962,6 +1019,24 @@ class MainActivity : AppCompatActivity() {
                 }
             }
 
+            sheetBinding.containerExtraStoryArtists.removeAllViews()
+            orderedArtists.drop(3).forEachIndexed { idx, artist ->
+                val extraRow = ItemHomeArtistRowBinding.inflate(
+                    LayoutInflater.from(this),
+                    sheetBinding.containerExtraStoryArtists,
+                    false
+                )
+                extraRow.tvArtistRowRank.text = "#${idx + 4}"
+                extraRow.tvArtistRowName.text = artist.artist
+                extraRow.tvArtistRowCount.text = if (byDuration) {
+                    WrappedPeriodCalculator.formatDuration(artist.totalDurationMs)
+                } else {
+                    formatPlays(artist.totalPlays)
+                }
+                AlbumArtStorage.bindArtistArt(extraRow.ivArtistRowArt, artist.artist)
+                sheetBinding.containerExtraStoryArtists.addView(extraRow.root)
+            }
+
             sheetBinding.containerStoryTopTracks.removeAllViews()
             orderedTracks.forEachIndexed { idx, track ->
                 val rowBinding = ItemStoryTrackBinding.inflate(
@@ -989,11 +1064,11 @@ class MainActivity : AppCompatActivity() {
                     append("AIMP Wrapped — ${summary.periodLabel}\n")
                     append("• Temps d'écoute : ${WrappedPeriodCalculator.formatDuration(summary.totalDurationMs)}\n")
                     append("• Écoutes : ${summary.totalPlays} (${summary.uniqueTracks} titres)\n\n")
-                    append("TOP ARTISTES\n")
+                    append("TOP ${orderedArtists.size} ARTISTES\n")
                     orderedArtists.forEachIndexed { idx, artist ->
                         append("#${idx + 1} ${artist.artist} (${formatPlays(artist.totalPlays)})\n")
                     }
-                    append("\nTOP TITRES\n")
+                    append("\nTOP ${orderedTracks.size} TITRES\n")
                     orderedTracks.forEachIndexed { idx, track ->
                         append("#${idx + 1} ${track.title} — ${track.artist} (${formatPlays(track.playCount)})\n")
                     }
@@ -1111,7 +1186,7 @@ class MainActivity : AppCompatActivity() {
                         sortArtists(artists, sortMode) to sortMode
                     }.collect { (sortedArtists, sortMode) ->
                         latestSortedArtists = sortedArtists
-                        renderTop3Artists(sortedArtists, sortMode == SORT_DURATION)
+                        renderTopArtists(sortedArtists, sortMode == SORT_DURATION)
                     }
                 }
 
@@ -1341,7 +1416,9 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun renderTop3Artists(artists: List<ArtistStat>, byDuration: Boolean) {
+    private fun renderTopArtists(artists: List<ArtistStat>, byDuration: Boolean) {
+        binding.tvTopArtistsTitle.text = "Top $quickTopLimit Artistes"
+
         if (artists.isEmpty()) {
             binding.tvTopArtistsEmpty.isVisible = true
             binding.layoutTopArtistsContainer.isVisible = false
@@ -1351,9 +1428,10 @@ class MainActivity : AppCompatActivity() {
         binding.tvTopArtistsEmpty.isVisible = false
         binding.layoutTopArtistsContainer.isVisible = true
 
-        val top1 = artists.getOrNull(0)
-        val top2 = artists.getOrNull(1)
-        val top3 = artists.getOrNull(2)
+        val visibleArtists = artists.take(quickTopLimit)
+        val top1 = visibleArtists.getOrNull(0)
+        val top2 = visibleArtists.getOrNull(1)
+        val top3 = visibleArtists.getOrNull(2)
 
         binding.rowTopArtist1.visibility = if (top1 != null) View.VISIBLE else View.GONE
         if (top1 != null) {
@@ -1364,6 +1442,10 @@ class MainActivity : AppCompatActivity() {
                 formatPlays(top1.totalPlays)
             }
             AlbumArtStorage.bindArtistArt(binding.ivTopArtist1Art, top1.artist)
+            binding.rowTopArtist1.setOnLongClickListener {
+                promptPickCustomCover(title = null, artist = top1.artist)
+                true
+            }
         }
 
         binding.rowTopArtist2.visibility = if (top2 != null) View.VISIBLE else View.GONE
@@ -1375,6 +1457,10 @@ class MainActivity : AppCompatActivity() {
                 formatPlays(top2.totalPlays)
             }
             AlbumArtStorage.bindArtistArt(binding.ivTopArtist2Art, top2.artist)
+            binding.rowTopArtist2.setOnLongClickListener {
+                promptPickCustomCover(title = null, artist = top2.artist)
+                true
+            }
         }
 
         binding.rowTopArtist3.visibility = if (top3 != null) View.VISIBLE else View.GONE
@@ -1386,6 +1472,32 @@ class MainActivity : AppCompatActivity() {
                 formatPlays(top3.totalPlays)
             }
             AlbumArtStorage.bindArtistArt(binding.ivTopArtist3Art, top3.artist)
+            binding.rowTopArtist3.setOnLongClickListener {
+                promptPickCustomCover(title = null, artist = top3.artist)
+                true
+            }
+        }
+
+        binding.containerExtraTopArtists.removeAllViews()
+        visibleArtists.drop(3).forEachIndexed { idx, artist ->
+            val rowBinding = ItemHomeArtistRowBinding.inflate(
+                LayoutInflater.from(this),
+                binding.containerExtraTopArtists,
+                false
+            )
+            rowBinding.tvArtistRowRank.text = "#${idx + 4}"
+            rowBinding.tvArtistRowName.text = artist.artist
+            rowBinding.tvArtistRowCount.text = if (byDuration) {
+                WrappedPeriodCalculator.formatDuration(artist.totalDurationMs)
+            } else {
+                formatPlays(artist.totalPlays)
+            }
+            AlbumArtStorage.bindArtistArt(rowBinding.ivArtistRowArt, artist.artist)
+            rowBinding.root.setOnLongClickListener {
+                promptPickCustomCover(title = null, artist = artist.artist)
+                true
+            }
+            binding.containerExtraTopArtists.addView(rowBinding.root)
         }
     }
 
@@ -1481,5 +1593,6 @@ class MainActivity : AppCompatActivity() {
         private const val SORT_DURATION = 1
         private const val KEY_SINCE_TIMESTAMP = "since_timestamp_ms"
         private const val KEY_DURATION_IN_MINUTES = "duration_in_minutes"
+        private const val KEY_QUICK_TOP_LIMIT = "quick_top_limit"
     }
 }
