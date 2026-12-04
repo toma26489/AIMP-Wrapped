@@ -15,6 +15,8 @@ import kotlinx.coroutines.launch
 
 data class AudioPlaybackUiState(
     val activeTrackKey: String? = null,
+    val title: String = "",
+    val artist: String = "",
     val isPlaying: Boolean = false,
     val currentPositionMs: Int = 0,
     val durationMs: Int = 0
@@ -72,12 +74,14 @@ object TopTrackAudioPlayer {
                     mp.start()
                     playbackStateFlow.value = AudioPlaybackUiState(
                         activeTrackKey = key,
+                        title = title,
+                        artist = artist,
                         isPlaying = true,
                         currentPositionMs = mp.currentPosition,
                         durationMs = total
                     )
                     startFadeIn(mp)
-                    startProgressUpdater(key)
+                    startProgressUpdater(key, title, artist)
                 }
                 setOnCompletionListener {
                     stop()
@@ -91,6 +95,8 @@ object TopTrackAudioPlayer {
             mediaPlayer = player
             playbackStateFlow.value = AudioPlaybackUiState(
                 activeTrackKey = key,
+                title = title,
+                artist = artist,
                 isPlaying = true,
                 currentPositionMs = 0,
                 durationMs = 0
@@ -113,12 +119,13 @@ object TopTrackAudioPlayer {
 
     fun resume() {
         val mp = mediaPlayer ?: return
-        val key = playbackStateFlow.value.activeTrackKey ?: return
+        val current = playbackStateFlow.value
+        val key = current.activeTrackKey ?: return
         runCatching {
             mp.start()
-            playbackStateFlow.value = playbackStateFlow.value.copy(isPlaying = true)
+            playbackStateFlow.value = current.copy(isPlaying = true)
             startFadeIn(mp)
-            startProgressUpdater(key)
+            startProgressUpdater(key, current.title, current.artist)
         }
     }
 
@@ -157,7 +164,7 @@ object TopTrackAudioPlayer {
         }
     }
 
-    private fun startProgressUpdater(key: String) {
+    private fun startProgressUpdater(key: String, title: String, artist: String) {
         progressJob?.cancel()
         progressJob = scope.launch {
             while (isActive) {
@@ -168,6 +175,8 @@ object TopTrackAudioPlayer {
                 val dur = runCatching { mp.duration }.getOrDefault(0)
                 playbackStateFlow.value = AudioPlaybackUiState(
                     activeTrackKey = key,
+                    title = title,
+                    artist = artist,
                     isPlaying = true,
                     currentPositionMs = pos,
                     durationMs = dur
