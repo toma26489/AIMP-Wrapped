@@ -6,6 +6,7 @@ import android.animation.ObjectAnimator
 import android.animation.ValueAnimator
 import android.app.DatePickerDialog
 import android.content.Context
+import android.content.DialogInterface
 import android.content.Intent
 import android.content.res.ColorStateList
 import android.net.Uri
@@ -38,6 +39,7 @@ import com.example.aimpwrapped.data.AppDatabase
 import com.example.aimpwrapped.data.ArtistStat
 import com.example.aimpwrapped.data.ListeningHabits
 import com.example.aimpwrapped.data.PeriodWrappedSummary
+import com.example.aimpwrapped.data.PlayLogEntry
 import com.example.aimpwrapped.data.TrackEntity
 import com.example.aimpwrapped.databinding.ActivityMainBinding
 import com.example.aimpwrapped.databinding.DialogListeningHabitsBinding
@@ -83,6 +85,7 @@ class MainActivity : AppCompatActivity() {
     private var currentHeroTopTrack: TrackEntity? = null
     private var latestSortedArtists: List<ArtistStat> = emptyList()
     private var latestSinceDurationMs: Long = 0L
+    private var earliestDayStartMs: Long = 0L
     private var equalizerAnimatorSet: AnimatorSet? = null
     private var isUserSeekingHero = false
     private var lastDisplayedTotalPlays = -1
@@ -348,22 +351,34 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun computeDayStartMs(rawMs: Long?): Long {
+        return Calendar.getInstance().apply {
+            if (rawMs != null) timeInMillis = rawMs
+            set(Calendar.HOUR_OF_DAY, 0)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
+    }
+
     private fun initSinceDate() {
-        val saved = prefs.getLong(KEY_SINCE_TIMESTAMP, -1L)
-        if (saved > 0L) {
-            updateSinceTimestamp(saved)
-        } else {
-            lifecycleScope.launch {
-                val earliest = trackDao.getEarliestPlayTimestamp()
-                val initial = Calendar.getInstance().apply {
-                    if (earliest != null) timeInMillis = earliest
-                    set(Calendar.HOUR_OF_DAY, 0)
-                    set(Calendar.MINUTE, 0)
-                    set(Calendar.SECOND, 0)
-                    set(Calendar.MILLISECOND, 0)
-                }.timeInMillis
-                updateSinceTimestamp(initial)
+        lifecycleScope.launch {
+            val earliest = withContext(Dispatchers.IO) { trackDao.getEarliestPlayTimestamp() }
+            earliestDayStartMs = computeDayStartMs(earliest)
+            val saved = prefs.getLong(KEY_SINCE_TIMESTAMP, -1L)
+            if (saved > 0L) {
+                updateSinceTimestamp(saved)
+            } else {
+                updateSinceTimestamp(earliestDayStartMs)
             }
+        }
+    }
+
+    private fun resetSinceDateToEarliest() {
+        lifecycleScope.launch {
+            val earliest = withContext(Dispatchers.IO) { trackDao.getEarliestPlayTimestamp() }
+            earliestDayStartMs = computeDayStartMs(earliest)
+            updateSinceTimestamp(earliestDayStartMs)
         }
     }
 
@@ -372,6 +387,8 @@ class MainActivity : AppCompatActivity() {
         prefs.edit().putLong(KEY_SINCE_TIMESTAMP, timestampMs).apply()
         val formatted = SimpleDateFormat("dd/MM/yyyy", Locale.FRENCH).format(Date(timestampMs))
         binding.tvSinceDateBadge.text = "Depuis le $formatted"
+        binding.btnRankingsSinceDate.text = "📅 Depuis le $formatted"
+        binding.btnRankingsResetDate.isVisible = earliestDayStartMs > 0L && timestampMs > earliestDayStartMs
     }
 
     private fun setupUiControls() {
@@ -393,6 +410,14 @@ class MainActivity : AppCompatActivity() {
 
         binding.cardSinceDuration.setOnClickListener {
             openSinceDatePicker()
+        }
+
+        binding.btnRankingsSinceDate.setOnClickListener {
+            openSinceDatePicker()
+        }
+
+        binding.btnRankingsResetDate.setOnClickListener {
+            resetSinceDateToEarliest()
         }
 
         binding.cardListeningHabits.setOnClickListener {
@@ -786,7 +811,7 @@ class MainActivity : AppCompatActivity() {
         val cal = Calendar.getInstance().apply {
             timeInMillis = sinceTimestampFlow.value.takeIf { it > 0L } ?: System.currentTimeMillis()
         }
-        DatePickerDialog(
+        val dialog = DatePickerDialog(
             this,
             { _, year, month, dayOfMonth ->
                 val chosen = Calendar.getInstance().apply {
@@ -798,7 +823,11 @@ class MainActivity : AppCompatActivity() {
             cal.get(Calendar.YEAR),
             cal.get(Calendar.MONTH),
             cal.get(Calendar.DAY_OF_MONTH)
-        ).show()
+        )
+        dialog.setButton(DialogInterface.BUTTON_NEUTRAL, "Tout l'historique") { _, _ ->
+            resetSinceDateToEarliest()
+        }
+        dialog.show()
     }
 
     private fun checkAutomaticPeriodSummaries() {
@@ -1086,20 +1115,29 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
 
+                val historySinceFlow = sinceTimestampFlow.flatMapLatest { since ->
+                    trackDao.observeHistorySince(since)
+                }
+
                 launch {
                     combine(
                         trackDao.observeAllTracks(),
                         trackDao.observeAllArtists(),
-                        searchQueryFlow,
-                        rankingsSubTabFlow,
-                        sortModeFlow
-                    ) { tracks, artists, query, subTab, sortMode ->
+                        historySinceFlow,
+                        sinceTimestampFlow
+                    ) { allTracks, allArtists, historySince, sinceMs ->
+                        buildFilteredRankings(allTracks, allArtists, historySince, sinceMs)
+                    }.combine(
+                        combine(searchQueryFlow, rankingsSubTabFlow, sortModeFlow) { q, tab, sort ->
+                            Triple(q, tab, sort)
+                        }
+                    ) { (filteredTracksByDate, filteredArtistsByDate), (query, subTab, sortMode) ->
                         UiListState(
-                            tracks = sortTracks(filterTracks(tracks, query), sortMode),
-                            artists = sortArtists(filterArtists(artists, query), sortMode),
+                            tracks = sortTracks(filterTracks(filteredTracksByDate, query), sortMode),
+                            artists = sortArtists(filterArtists(filteredArtistsByDate, query), sortMode),
                             subTab = subTab,
                             hasQuery = query.isNotEmpty(),
-                            hasAnyData = tracks.isNotEmpty()
+                            hasAnyData = filteredTracksByDate.isNotEmpty()
                         )
                     }.collect { state ->
                         if (state.subTab == SUBTAB_TRACKS) {
@@ -1133,6 +1171,98 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }
+    }
+
+    private fun buildFilteredRankings(
+        allTracks: List<TrackEntity>,
+        allArtists: List<ArtistStat>,
+        historySince: List<PlayLogEntry>,
+        sinceMs: Long
+    ): Pair<List<TrackEntity>, List<ArtistStat>> {
+        if (sinceMs <= earliestDayStartMs || earliestDayStartMs <= 0L) {
+            return allTracks to allArtists
+        }
+
+        val templateByKey = HashMap<String, TrackEntity>(allTracks.size)
+        for (t in allTracks) {
+            val key = "${AppDatabase.sanitizeArtist(t.artist).lowercase()}|${t.title.trim().lowercase()}"
+            templateByKey[key] = t
+        }
+
+        data class TrackAcc(
+            val template: TrackEntity,
+            var count: Int,
+            var durationMs: Long,
+            var lastTs: Long
+        )
+
+        val trackMap = LinkedHashMap<String, TrackAcc>()
+        val artistTemplateByName = allArtists.associateBy { AppDatabase.sanitizeArtist(it.artist).lowercase() }
+        data class ArtistAcc(
+            val displayName: String,
+            var count: Int,
+            var durationMs: Long,
+            val distinctTracks: HashSet<String>,
+            var lastTs: Long
+        )
+        val artistMap = LinkedHashMap<String, ArtistAcc>()
+
+        for (entry in historySince) {
+            val cleanArtist = AppDatabase.sanitizeArtist(entry.artist)
+            val artistKey = cleanArtist.lowercase()
+            val trackKey = "$artistKey|${entry.title.trim().lowercase()}"
+            val template = templateByKey[trackKey]
+            val entryTs = entry.playedAt
+            val entryDur = entry.durationMs
+
+            if (template != null) {
+                val acc = trackMap[trackKey]
+                if (acc == null) {
+                    trackMap[trackKey] = TrackAcc(template, 1, entryDur, entryTs)
+                } else {
+                    acc.count += 1
+                    acc.durationMs += entryDur
+                    if (entryTs > acc.lastTs) acc.lastTs = entryTs
+                }
+            }
+
+            val aAcc = artistMap[artistKey]
+            if (aAcc == null) {
+                val display = artistTemplateByName[artistKey]?.artist ?: cleanArtist
+                artistMap[artistKey] = ArtistAcc(
+                    displayName = display,
+                    count = 1,
+                    durationMs = entryDur,
+                    distinctTracks = hashSetOf(trackKey),
+                    lastTs = entryTs
+                )
+            } else {
+                aAcc.count += 1
+                aAcc.durationMs += entryDur
+                aAcc.distinctTracks.add(trackKey)
+                if (entryTs > aAcc.lastTs) aAcc.lastTs = entryTs
+            }
+        }
+
+        val tracksOut = trackMap.values.map { acc ->
+            acc.template.copy(
+                playCount = acc.count,
+                totalDurationMs = acc.durationMs,
+                lastPlayedAt = acc.lastTs
+            )
+        }
+
+        val artistsOut = artistMap.values.map { acc ->
+            ArtistStat(
+                artist = acc.displayName,
+                totalPlays = acc.count,
+                totalDurationMs = acc.durationMs,
+                trackCount = acc.distinctTracks.size,
+                lastPlayedAt = acc.lastTs
+            )
+        }
+
+        return tracksOut to artistsOut
     }
 
     private fun renderHeroTopTrack(topTrack: TrackEntity?, byDuration: Boolean) {
@@ -1203,10 +1333,10 @@ class MainActivity : AppCompatActivity() {
     private fun updateRankingsEmptyState(isEmpty: Boolean, hasQuery: Boolean, hasAnyData: Boolean) {
         binding.tvRankingsEmpty.isVisible = isEmpty
         if (isEmpty) {
-            binding.tvRankingsEmpty.text = if (hasQuery && hasAnyData) {
-                "Aucun résultat pour cette recherche."
-            } else {
-                "Aucune écoute enregistrée pour le moment."
+            binding.tvRankingsEmpty.text = when {
+                hasQuery && hasAnyData -> "Aucun résultat pour cette recherche."
+                sinceTimestampFlow.value > earliestDayStartMs -> "Aucune écoute enregistrée depuis cette date."
+                else -> "Aucune écoute enregistrée pour le moment."
             }
         }
     }

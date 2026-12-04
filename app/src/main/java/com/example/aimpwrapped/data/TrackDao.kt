@@ -25,4 +25,15 @@ interface TrackDao {
         history: List<PlayLogEntry>,
         replaceExisting: Boolean
     ): Int
+
+
+    fun observeHistorySince(since: Long): kotlinx.coroutines.flow.Flow<List<PlayLogEntry>> =
+        kotlinx.coroutines.flow.flow {
+            observeTotalPlays().collect {
+                val filtered = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    getAllHistoryOnce().filter { entry -> entry.playedAt >= since }
+                }
+                emit(filtered)
+            }
+        }
 }

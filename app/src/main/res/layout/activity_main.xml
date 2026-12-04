@@ -9,7 +9,7 @@
     android:orientation="vertical"
     tools:context=".MainActivity">
 
-    <!-- En-tête minimaliste (Titre + 1 seule icône Paramètres) -->
+    <!-- En-tête minimaliste -->
     <LinearLayout
         android:id="@+id/topHeaderBar"
         android:layout_width="match_parent"
@@ -55,7 +55,7 @@
             app:tint="@color/text_secondary" />
     </LinearLayout>
 
-    <!-- Bannière permission (uniquement si manquante) -->
+    <!-- Bannière permission -->
     <com.google.android.material.card.MaterialCardView
         android:id="@+id/cardPermissionBanner"
         android:layout_width="match_parent"
@@ -107,7 +107,7 @@
         android:layout_height="0dp"
         android:layout_weight="1">
 
-        <!-- ONGLET 1 : ACCUEIL (Vue d'ensemble épurée) -->
+        <!-- ONGLET 1 : ACCUEIL -->
         <androidx.core.widget.NestedScrollView
             android:id="@+id/scrollHomeView"
             android:layout_width="match_parent"
@@ -123,7 +123,7 @@
                 android:layout_height="wrap_content"
                 android:orientation="vertical">
 
-                <!-- Carte Morceau #1 le plus écouté -->
+                <!-- Carte Morceau #1 -->
                 <LinearLayout
                     android:id="@+id/cardHeroTopTrack"
                     android:layout_width="match_parent"
@@ -247,7 +247,7 @@
                                 android:layout_width="match_parent"
                                 android:layout_height="wrap_content"
                                 android:layout_marginTop="3dp"
-                                android:text="0 écoute • 0 s"
+                                android:text="0 écoute • 0 min"
                                 android:textColor="@color/wrapped_gold"
                                 android:textSize="11sp"
                                 android:textStyle="bold" />
@@ -358,7 +358,7 @@
                     </LinearLayout>
                 </LinearLayout>
 
-                <!-- Carte Temps de lecture (cliquable pour changer la date, sans bouton encombrant) -->
+                <!-- Carte Temps de lecture -->
                 <LinearLayout
                     android:id="@+id/cardSinceDuration"
                     android:layout_width="match_parent"
@@ -409,7 +409,7 @@
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
                             android:layout_marginTop="3dp"
-                            android:text="0 s"
+                            android:text="0 min"
                             android:textColor="@color/wrapped_gold"
                             android:textSize="24sp"
                             android:textStyle="bold" />
@@ -703,7 +703,7 @@
             </LinearLayout>
         </androidx.core.widget.NestedScrollView>
 
-        <!-- ONGLET 2 : CLASSEMENTS (Titres & Artistes plein écran) -->
+        <!-- ONGLET 2 : CLASSEMENTS -->
         <LinearLayout
             android:id="@+id/layoutRankingsView"
             android:layout_width="match_parent"
@@ -712,7 +712,7 @@
             android:paddingHorizontal="16dp"
             android:visibility="gone">
 
-            <!-- Recherche avec bouton effacer discret -->
+            <!-- Recherche -->
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="44dp"
@@ -755,7 +755,7 @@
                     android:visibility="gone" />
             </LinearLayout>
 
-            <!-- Barre de contrôle compacte : Sélecteur Titres/Artistes + 1 seule puce de tri -->
+            <!-- Sélecteur Titres/Artistes + Tri -->
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
@@ -813,6 +813,41 @@
                     android:textStyle="bold" />
             </LinearLayout>
 
+            <!-- Sélecteur de date de début pour le classement -->
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <TextView
+                    android:id="@+id/btnRankingsSinceDate"
+                    android:layout_width="wrap_content"
+                    android:layout_height="32dp"
+                    android:background="@drawable/bg_segmented_container"
+                    android:gravity="center"
+                    android:paddingHorizontal="12dp"
+                    android:text="📅 Depuis le …"
+                    android:textColor="@color/wrapped_gold"
+                    android:textSize="12sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/btnRankingsResetDate"
+                    android:layout_width="wrap_content"
+                    android:layout_height="32dp"
+                    android:layout_marginStart="8dp"
+                    android:background="@drawable/bg_pill_badge"
+                    android:gravity="center"
+                    android:paddingHorizontal="12dp"
+                    android:text="Tout"
+                    android:textColor="@color/text_secondary"
+                    android:textSize="11sp"
+                    android:textStyle="bold"
+                    android:visibility="gone" />
+            </LinearLayout>
+
             <FrameLayout
                 android:layout_width="match_parent"
                 android:layout_height="0dp"
@@ -839,7 +874,7 @@
             </FrameLayout>
         </LinearLayout>
 
-        <!-- ONGLET 3 : WRAPPED (Bilans périodiques plein écran) -->
+        <!-- ONGLET 3 : WRAPPED -->
         <LinearLayout
             android:id="@+id/layoutWrappedView"
             android:layout_width="match_parent"
@@ -957,7 +992,7 @@
         </LinearLayout>
     </FrameLayout>
 
-    <!-- Mini-lecteur audio flottant (uniquement visible pendant une lecture) -->
+    <!-- Mini-lecteur audio flottant -->
     <LinearLayout
         android:id="@+id/cardMiniPlayer"
         android:layout_width="match_parent"
@@ -1034,7 +1069,7 @@
             android:textSize="15sp" />
     </LinearLayout>
 
-    <!-- Barre de navigation inférieure (3 destinations claires) -->
+    <!-- Barre de navigation inférieure -->
     <LinearLayout
         android:id="@+id/layoutBottomNav"
         android:layout_width="match_parent"
