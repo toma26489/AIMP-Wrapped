@@ -54,7 +54,7 @@ class ArtistAdapter(
                 true
             }
 
-            val trackLabel = if (item.trackCount <= 1) "${item.trackCount} titre" else "${item.trackCount} titres"
+            val trackLabel = if (item.trackCount <= 1) "${item.trackCount} titre ›" else "${item.trackCount} titres ›"
             val durationStr = WrappedPeriodCalculator.formatDuration(item.totalDurationMs)
             val playsStr = if (item.totalPlays <= 1) "${item.totalPlays} écoute" else "${item.totalPlays} écoutes"
 

@@ -17,6 +17,7 @@ import androidx.core.os.BundleCompat
 import com.example.aimpwrapped.data.AppDatabase
 import com.example.aimpwrapped.ui.AlbumArtStorage
 import com.example.aimpwrapped.ui.LocalAudioArtResolver
+import com.example.aimpwrapped.ui.TrackDurationCorrector
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -75,6 +76,9 @@ class AimpListenerService : NotificationListenerService() {
                 dbScope.launch {
                     trackDao.addListeningTime(title, artist, durationMs, now)
                 }
+            },
+            resolveTrackDurationMs = { title, artist ->
+                TrackDurationCorrector.getKnownDuration(applicationContext, title, artist)
             }
         )
         mediaSessionManager = getSystemService(Context.MEDIA_SESSION_SERVICE) as? MediaSessionManager
@@ -88,6 +92,9 @@ class AimpListenerService : NotificationListenerService() {
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
+        com.example.aimpwrapped.ui.OnlineCoverFetcher.onNotificationPostedHook(applicationContext, sbn)
+
+        
         if (sbn == null || sbn.packageName != AIMP_PACKAGE) return
 
         val extras = sbn.notification.extras
@@ -160,10 +167,16 @@ class AimpListenerService : NotificationListenerService() {
 
         resolveAlbumArt(metadata, title, artist)
 
+        val metaDurationMs = metadata?.getLong(MediaMetadata.METADATA_KEY_DURATION) ?: 0L
+        if (metaDurationMs > 5_000L) {
+            TrackDurationCorrector.saveKnownDuration(applicationContext, title, artist, metaDurationMs)
+        }
+
         playbackTracker.onTrackAndStateUpdate(
             title = title,
             artist = artist,
-            playbackState = state
+            playbackState = state,
+            trackDurationMs = metaDurationMs
         )
     }
 

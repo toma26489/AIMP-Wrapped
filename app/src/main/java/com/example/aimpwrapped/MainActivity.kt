@@ -42,6 +42,7 @@ import com.example.aimpwrapped.data.PeriodWrappedSummary
 import com.example.aimpwrapped.data.PlayLogEntry
 import com.example.aimpwrapped.data.TrackEntity
 import com.example.aimpwrapped.databinding.ActivityMainBinding
+import com.example.aimpwrapped.databinding.DialogEntityDetailBinding
 import com.example.aimpwrapped.databinding.DialogListeningHabitsBinding
 import com.example.aimpwrapped.databinding.DialogSettingsBackupBinding
 import com.example.aimpwrapped.databinding.DialogWrappedStoryBinding
@@ -53,6 +54,8 @@ import com.example.aimpwrapped.ui.AutoBackupManager
 import com.example.aimpwrapped.ui.JsonBackupManager
 import com.example.aimpwrapped.ui.LocalAudioArtResolver
 import com.example.aimpwrapped.ui.PeriodCategory
+import com.example.aimpwrapped.ui.PeriodTrendInfo
+import com.example.aimpwrapped.ui.StatsDetailAndTrendsHelper
 import com.example.aimpwrapped.ui.TopTrackAudioPlayer
 import com.example.aimpwrapped.ui.TrackAdapter
 import com.example.aimpwrapped.ui.WrappedPeriodAdapter
@@ -93,18 +96,31 @@ class MainActivity : AppCompatActivity() {
     private var lastDisplayedTotalPlays = -1
     private var lastDisplayedUniqueTracks = -1
     private var latestBackupStatusText = "Vérification…"
+    private var trendsByPeriodKey: Map<String, PeriodTrendInfo> = emptyMap()
 
     private val trackAdapter = TrackAdapter(
         onTrackClick = { track ->
             toggleTrackAudioWithFeedback(track.title, track.artist)
         },
         onTrackLongClick = { track ->
-            promptPickCustomCover(title = track.title, artist = track.artist)
+            promptTrackActions(title = track.title, artist = track.artist)
         }
     )
 
     private val artistAdapter = ArtistAdapter { artist ->
-        promptPickCustomCover(title = null, artist = artist.artist)
+        val activeSince = sinceTimestampFlow.value
+        val hasDateFilter = activeSince > earliestDayStartMs && earliestDayStartMs > 0L
+        val label = if (hasDateFilter) {
+            "Depuis le ${SimpleDateFormat("dd/MM/yyyy", Locale.FRENCH).format(Date(activeSince))}"
+        } else {
+            null
+        }
+        showArtistDetailDialog(
+            artistName = artist.artist,
+            startMs = if (hasDateFilter) activeSince else 0L,
+            endMs = Long.MAX_VALUE,
+            periodLabel = label
+        )
     }
 
     private val wrappedAdapter = WrappedPeriodAdapter { item ->
@@ -171,6 +187,7 @@ class MainActivity : AppCompatActivity() {
         initDurationUnitPreference()
         initQuickTopLimitPreference()
         AlbumArtStorage.purgeLegacyPlaceholderCacheIfNeeded(this)
+        purgeZeroByteArtFiles()
         applyEdgeToEdgeInsets()
         initSinceDate()
         setupUiControls()
@@ -179,6 +196,7 @@ class MainActivity : AppCompatActivity() {
         observeDatabase()
         checkAutomaticPeriodSummaries()
         triggerWeeklyAutoBackup(force = false)
+        lifecycleScope.launch { com.example.aimpwrapped.ui.OnlineCoverFetcher.runDailyAutoCoverSyncIfNeeded(this@MainActivity, trackDao, force = false) }
         ensureAudioPermissionAndScanCovers()
     }
 
@@ -186,7 +204,9 @@ class MainActivity : AppCompatActivity() {
         super.onResume()
         updatePermissionBanner()
         refreshHabitsCard()
+        lifecycleScope.launch { com.example.aimpwrapped.ui.TrackDurationCorrector.recalibrateAllTracks(this@MainActivity, trackDao) }
         refreshWrappedArchive()
+        lifecycleScope.launch { com.example.aimpwrapped.ui.OnlineCoverFetcher.runDailyAutoCoverSyncIfNeeded(this@MainActivity, trackDao, force = false) }
         if (LocalAudioArtResolver.hasAudioPermission(this)) {
             scanExistingLibraryCovers()
         }
@@ -345,6 +365,28 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun promptTrackActions(title: String, artist: String) {
+        val options = arrayOf(
+            "Fiche détaillée du morceau",
+            "Fiche détaillée de l'artiste",
+            "Changer la pochette d'album"
+        )
+        MaterialAlertDialogBuilder(this)
+            .setTitle("$title — $artist")
+            .setItems(options) { _, which ->
+                when (which) {
+                    0 -> showTrackDetailDialog(title, artist)
+                    1 -> showArtistDetailDialog(artist)
+                    2 -> {
+                        pendingArtTargetTitle = title
+                        pendingArtTargetArtist = artist
+                        pickCustomArtLauncher.launch("image/*")
+                    }
+                }
+            }
+            .show()
+    }
+
     private fun promptPickCustomCover(title: String?, artist: String) {
         val label = if (title != null) "$title — $artist" else artist
         MaterialAlertDialogBuilder(this)
@@ -357,6 +399,162 @@ class MainActivity : AppCompatActivity() {
             }
             .setNegativeButton("Annuler", null)
             .show()
+    }
+
+    private fun showArtistDetailDialog(
+        artistName: String,
+        startMs: Long = 0L,
+        endMs: Long = Long.MAX_VALUE,
+        periodLabel: String? = null
+    ) {
+        val dialog = BottomSheetDialog(this@MainActivity)
+        val sheetBinding = DialogEntityDetailBinding.inflate(LayoutInflater.from(this@MainActivity))
+        dialog.setContentView(sheetBinding.root)
+        dialog.behavior.state = BottomSheetBehavior.STATE_EXPANDED
+
+        var showAllTime = (startMs <= 0L && endMs == Long.MAX_VALUE)
+
+        fun loadAndRenderArtistScope() {
+            lifecycleScope.launch {
+                val byDuration = sortModeFlow.value == SORT_DURATION
+                val effStart = if (showAllTime) 0L else startMs
+                val effEnd = if (showAllTime) Long.MAX_VALUE else endMs
+
+                val detail = withContext(Dispatchers.IO) {
+                    val tracks = trackDao.getAllTracksOnce()
+                    val history = trackDao.getAllHistoryOnce()
+                    StatsDetailAndTrendsHelper.buildArtistDetail(
+                        artistName = artistName,
+                        allTracks = tracks,
+                        allHistory = history,
+                        sortByDuration = byDuration,
+                        startMs = effStart,
+                        endMs = effEnd
+                    )
+                }
+
+                sheetBinding.tvDetailBadge.text = "FICHE ARTISTE"
+                sheetBinding.tvDetailTitle.text = detail.title
+                sheetBinding.tvDetailSubtitle.text = detail.subtitle
+                sheetBinding.tvDetailTotalDuration.text = WrappedPeriodCalculator.formatDuration(detail.totalDurationMs)
+                sheetBinding.tvDetailTotalPlays.text = detail.totalPlays.toString()
+                sheetBinding.tvDetailFirstListen.text = detail.firstListenLabel
+                sheetBinding.tvDetailBestDayValue.text = detail.bestDayPrimaryLabel
+                sheetBinding.tvDetailBestDayDate.text = detail.bestDayDateLabel
+
+                if (periodLabel != null) {
+                    sheetBinding.tvDetailPeriodScope.isVisible = true
+                    sheetBinding.tvDetailPeriodScope.text = if (showAllTime) {
+                        "📅 Tout l'historique  •  Revenir à : $periodLabel ⇄"
+                    } else {
+                        "📅 $periodLabel  •  Voir tout l'historique ⇄"
+                    }
+                } else {
+                    sheetBinding.tvDetailPeriodScope.isVisible = false
+                }
+
+                AlbumArtStorage.bindArtistArt(sheetBinding.ivDetailArt, detail.title)
+
+                val topTrack = detail.rankedTracks.firstOrNull()
+                if (topTrack != null) {
+                    sheetBinding.btnDetailPlay.isVisible = true
+                    sheetBinding.btnDetailPlay.text = "▶ Écouter #1"
+                    sheetBinding.btnDetailPlay.setOnClickListener {
+                        toggleTrackAudioWithFeedback(topTrack.title, topTrack.artist)
+                    }
+                } else {
+                    sheetBinding.btnDetailPlay.isVisible = false
+                }
+
+                sheetBinding.btnDetailChangeArt.setOnClickListener {
+                    dialog.dismiss()
+                    promptPickCustomCover(title = null, artist = detail.title)
+                }
+
+                if (detail.rankedTracks.isEmpty()) {
+                    sheetBinding.layoutDetailTracksSection.isVisible = false
+                } else {
+                    sheetBinding.layoutDetailTracksSection.isVisible = true
+                    sheetBinding.tvDetailTracksHeader.text = "MORCEAUX ÉCOUTÉS (${detail.rankedTracks.size})"
+                    sheetBinding.containerDetailTracks.removeAllViews()
+                    detail.rankedTracks.forEachIndexed { idx, track ->
+                        val rowBinding = ItemStoryTrackBinding.inflate(
+                            LayoutInflater.from(this@MainActivity),
+                            sheetBinding.containerDetailTracks,
+                            false
+                        )
+                        rowBinding.tvStoryTrackRank.text = "#${idx + 1}"
+                        rowBinding.tvStoryTrackName.text = track.title
+                        rowBinding.tvStoryTrackArtist.text =
+                            "${formatPlays(track.playCount)} • ${WrappedPeriodCalculator.formatDuration(track.totalDurationMs)}"
+                        rowBinding.tvStoryTrackMetric.text = if (byDuration) {
+                            WrappedPeriodCalculator.formatDuration(track.totalDurationMs)
+                        } else {
+                            formatPlays(track.playCount)
+                        }
+                        AlbumArtStorage.bindTrackArt(rowBinding.ivStoryTrackArt, track.title, track.artist)
+                        rowBinding.root.setOnClickListener {
+                            toggleTrackAudioWithFeedback(track.title, track.artist)
+                        }
+                        rowBinding.root.setOnLongClickListener {
+                            dialog.dismiss()
+                            showTrackDetailDialog(track.title, track.artist)
+                            true
+                        }
+                        sheetBinding.containerDetailTracks.addView(rowBinding.root)
+                    }
+                }
+            }
+        }
+
+        sheetBinding.tvDetailPeriodScope.setOnClickListener {
+            showAllTime = !showAllTime
+            loadAndRenderArtistScope()
+        }
+
+        sheetBinding.btnCloseEntityDetail.setOnClickListener { dialog.dismiss() }
+        loadAndRenderArtistScope()
+        dialog.show()
+    }
+    private fun showTrackDetailDialog(title: String, artistName: String) {
+        lifecycleScope.launch {
+            val detail = withContext(Dispatchers.IO) {
+                val tracks = trackDao.getAllTracksOnce()
+                val history = trackDao.getAllHistoryOnce()
+                StatsDetailAndTrendsHelper.buildTrackDetail(title, artistName, tracks, history)
+            }
+
+            val dialog = BottomSheetDialog(this@MainActivity)
+            val sheetBinding = DialogEntityDetailBinding.inflate(LayoutInflater.from(this@MainActivity))
+            dialog.setContentView(sheetBinding.root)
+            dialog.behavior.state = BottomSheetBehavior.STATE_EXPANDED
+
+            sheetBinding.tvDetailBadge.text = "FICHE MORCEAU"
+            sheetBinding.tvDetailTitle.text = detail.title
+            sheetBinding.tvDetailSubtitle.text = detail.subtitle
+            sheetBinding.tvDetailTotalDuration.text = WrappedPeriodCalculator.formatDuration(detail.totalDurationMs)
+            sheetBinding.tvDetailTotalPlays.text = detail.totalPlays.toString()
+            sheetBinding.tvDetailFirstListen.text = detail.firstListenLabel
+            sheetBinding.tvDetailBestDayValue.text = detail.bestDayPrimaryLabel
+            sheetBinding.tvDetailBestDayDate.text = detail.bestDayDateLabel
+            sheetBinding.layoutDetailTracksSection.isVisible = false
+
+            AlbumArtStorage.bindTrackArt(sheetBinding.ivDetailArt, detail.title, detail.subtitle)
+
+            sheetBinding.btnDetailPlay.isVisible = true
+            sheetBinding.btnDetailPlay.text = "▶ Écouter"
+            sheetBinding.btnDetailPlay.setOnClickListener {
+                toggleTrackAudioWithFeedback(detail.title, detail.subtitle)
+            }
+
+            sheetBinding.btnDetailChangeArt.setOnClickListener {
+                dialog.dismiss()
+                promptPickCustomCover(title = detail.title, artist = detail.subtitle)
+            }
+
+            sheetBinding.btnCloseEntityDetail.setOnClickListener { dialog.dismiss() }
+            dialog.show()
+        }
     }
 
     private fun applyEdgeToEdgeInsets() {
@@ -439,6 +637,11 @@ class MainActivity : AppCompatActivity() {
 
         binding.cardListeningHabits.setOnClickListener {
             showDetailedHabitsDialog()
+        }
+
+        binding.cardHeroTopTrack.setOnClickListener {
+            val top = currentHeroTopTrack ?: return@setOnClickListener
+            showTrackDetailDialog(top.title, top.artist)
         }
 
         binding.btnHeroPlayPause.setOnClickListener {
@@ -583,6 +786,9 @@ class MainActivity : AppCompatActivity() {
         trackAdapter.sortByDuration = isDuration
         artistAdapter.sortByDuration = isDuration
         wrappedAdapter.sortByDuration = isDuration
+        trendsByPeriodKey = StatsDetailAndTrendsHelper.computeTrends(allWrappedItemsFlow.value, isDuration)
+        wrappedAdapter.trendsByPeriodKey = trendsByPeriodKey
+        wrappedAdapter.notifyDataSetChanged()
         updateSortPillText(mode)
     }
 
@@ -669,6 +875,27 @@ class MainActivity : AppCompatActivity() {
             importDocumentLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
         }
 
+        sheetBinding.btnSheetRescanArt.text = "Rescanner maintenant (${com.example.aimpwrapped.ui.OnlineCoverFetcher.getLastSyncLabel(this)})"
+        sheetBinding.btnSheetRescanArt.setOnClickListener {
+            dialog.dismiss()
+            if (!LocalAudioArtResolver.hasAudioPermission(this)) {
+                ensureAudioPermissionAndScanCovers()
+            } else {
+                lifecycleScope.launch {
+                    val added = com.example.aimpwrapped.ui.OnlineCoverFetcher.runDailyAutoCoverSyncIfNeeded(
+                        this@MainActivity,
+                        trackDao,
+                        force = true
+                    ).coerceAtLeast(0)
+                    Toast.makeText(
+                        this@MainActivity,
+                        "Pochettes synchronisées (+$added nouvelle(s) trouvée(s)) !",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            }
+        }
+
         sheetBinding.btnSheetNotifSettings.setOnClickListener {
             dialog.dismiss()
             startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
@@ -724,7 +951,8 @@ class MainActivity : AppCompatActivity() {
 
     private fun refreshWrappedArchive() {
         lifecycleScope.launch {
-            val items = withContext(Dispatchers.IO) {
+            val byDuration = sortModeFlow.value == SORT_DURATION
+            val (items, trends) = withContext(Dispatchers.IO) {
                 val earliest = trackDao.getEarliestPlayTimestamp()
                 val ranges = WrappedPeriodCalculator.generateAllPeriodsSince(earliest)
                 val built = ArrayList<WrappedPeriodItem>(ranges.size)
@@ -739,8 +967,11 @@ class MainActivity : AppCompatActivity() {
                         built.add(WrappedPeriodItem(range = range, summary = summary))
                     }
                 }
-                built
+                val computedTrends = StatsDetailAndTrendsHelper.computeTrends(built, byDuration)
+                built to computedTrends
             }
+            trendsByPeriodKey = trends
+            wrappedAdapter.trendsByPeriodKey = trends
             allWrappedItemsFlow.value = items
         }
     }
@@ -938,6 +1169,8 @@ class MainActivity : AppCompatActivity() {
     ) {
         val limit = quickTopLimit
         val byDuration = sortModeFlow.value == SORT_DURATION
+        val trend = trendsByPeriodKey[summary.periodKey]
+
         val orderedArtists = if (byDuration) {
             summary.topArtists.sortedWith(
                 compareByDescending<ArtistStat> { it.totalDurationMs }.thenByDescending { it.totalPlays }
@@ -960,6 +1193,19 @@ class MainActivity : AppCompatActivity() {
         dialog.behavior.state = BottomSheetBehavior.STATE_EXPANDED
 
         sheetBinding.tvStoryBadge.text = if (isAutomatic) "BILAN AUTOMATIQUE" else "BILAN WRAPPED"
+        if (trend != null) {
+            sheetBinding.tvStoryTrendBadge.isVisible = true
+            sheetBinding.tvStoryTrendBadge.text = trend.badgeText
+            val trendColorRes = when {
+                trend.badgeText.startsWith("★") -> R.color.wrapped_gold
+                trend.isPositive -> R.color.wrapped_green
+                else -> R.color.text_secondary
+            }
+            sheetBinding.tvStoryTrendBadge.setTextColor(ContextCompat.getColor(this, trendColorRes))
+        } else {
+            sheetBinding.tvStoryTrendBadge.isVisible = false
+        }
+
         sheetBinding.tvStoryTitle.text = summary.periodLabel
         sheetBinding.tvStoryDuration.text = WrappedPeriodCalculator.formatDuration(summary.totalDurationMs)
         sheetBinding.tvStoryPlays.text = summary.totalPlays.toString()
@@ -982,6 +1228,11 @@ class MainActivity : AppCompatActivity() {
                 sheetBinding.tvStoryTopTrackMeta.text =
                     "${formatPlays(topTrack.playCount)} • ${WrappedPeriodCalculator.formatDuration(topTrack.totalDurationMs)}"
                 AlbumArtStorage.bindTrackArt(sheetBinding.ivStoryTopTrackArt, topTrack.title, topTrack.artist)
+
+                sheetBinding.cardStoryTopTrack.setOnClickListener {
+                    dialog.dismiss()
+                    showTrackDetailDialog(topTrack.title, topTrack.artist)
+                }
 
                 val topKey = TopTrackAudioPlayer.buildTrackKey(topTrack.title, topTrack.artist)
                 val initialState = TopTrackAudioPlayer.playbackStateFlow.value
@@ -1010,12 +1261,24 @@ class MainActivity : AppCompatActivity() {
                 } else {
                     row.isVisible = true
                     texts.first.text = artist.artist
-                    texts.second.text = if (byDuration) {
+                    val baseMetric = if (byDuration) {
                         WrappedPeriodCalculator.formatDuration(artist.totalDurationMs)
                     } else {
                         formatPlays(artist.totalPlays)
                     }
+                    val delta = trend?.artistRankDeltas?.get(AppDatabase.sanitizeArtist(artist.artist).lowercase())
+                    texts.second.text = if (!delta.isNullOrEmpty()) "$baseMetric  $delta" else baseMetric
                     AlbumArtStorage.bindArtistArt(img, artist.artist)
+                    row.setOnClickListener {
+                        dialog.dismiss()
+                        val pRange = allWrappedItemsFlow.value.firstOrNull { it.summary.periodKey == summary.periodKey }?.range
+                        showArtistDetailDialog(
+                            artistName = artist.artist,
+                            startMs = pRange?.startMs ?: 0L,
+                            endMs = pRange?.endMs ?: Long.MAX_VALUE,
+                            periodLabel = summary.periodLabel
+                        )
+                    }
                 }
             }
 
@@ -1028,12 +1291,18 @@ class MainActivity : AppCompatActivity() {
                 )
                 extraRow.tvArtistRowRank.text = "#${idx + 4}"
                 extraRow.tvArtistRowName.text = artist.artist
-                extraRow.tvArtistRowCount.text = if (byDuration) {
+                val baseMetric = if (byDuration) {
                     WrappedPeriodCalculator.formatDuration(artist.totalDurationMs)
                 } else {
                     formatPlays(artist.totalPlays)
                 }
+                val delta = trend?.artistRankDeltas?.get(AppDatabase.sanitizeArtist(artist.artist).lowercase())
+                extraRow.tvArtistRowCount.text = if (!delta.isNullOrEmpty()) "$baseMetric  $delta" else baseMetric
                 AlbumArtStorage.bindArtistArt(extraRow.ivArtistRowArt, artist.artist)
+                extraRow.root.setOnClickListener {
+                    dialog.dismiss()
+                    showArtistDetailDialog(artist.artist)
+                }
                 sheetBinding.containerExtraStoryArtists.addView(extraRow.root)
             }
 
@@ -1047,14 +1316,22 @@ class MainActivity : AppCompatActivity() {
                 rowBinding.tvStoryTrackRank.text = "#${idx + 1}"
                 rowBinding.tvStoryTrackName.text = track.title
                 rowBinding.tvStoryTrackArtist.text = track.artist
-                rowBinding.tvStoryTrackMetric.text = if (byDuration) {
+                val baseMetric = if (byDuration) {
                     WrappedPeriodCalculator.formatDuration(track.totalDurationMs)
                 } else {
                     formatPlays(track.playCount)
                 }
+                val tKey = "${AppDatabase.sanitizeArtist(track.artist).lowercase()}|${track.title.trim().lowercase()}"
+                val delta = trend?.trackRankDeltas?.get(tKey)
+                rowBinding.tvStoryTrackMetric.text = if (!delta.isNullOrEmpty()) "$baseMetric  $delta" else baseMetric
                 AlbumArtStorage.bindTrackArt(rowBinding.ivStoryTrackArt, track.title, track.artist)
                 rowBinding.root.setOnClickListener {
                     toggleTrackAudioWithFeedback(track.title, track.artist)
+                }
+                rowBinding.root.setOnLongClickListener {
+                    dialog.dismiss()
+                    showTrackDetailDialog(track.title, track.artist)
+                    true
                 }
                 sheetBinding.containerStoryTopTracks.addView(rowBinding.root)
             }
@@ -1062,6 +1339,9 @@ class MainActivity : AppCompatActivity() {
             sheetBinding.btnStoryShare.setOnClickListener {
                 val shareBody = buildString {
                     append("AIMP Wrapped — ${summary.periodLabel}\n")
+                    if (trend != null) {
+                        append("• Tendance : ${trend.badgeText}\n")
+                    }
                     append("• Temps d'écoute : ${WrappedPeriodCalculator.formatDuration(summary.totalDurationMs)}\n")
                     append("• Écoutes : ${summary.totalPlays} (${summary.uniqueTracks} titres)\n\n")
                     append("TOP ${orderedArtists.size} ARTISTES\n")
@@ -1442,6 +1722,9 @@ class MainActivity : AppCompatActivity() {
                 formatPlays(top1.totalPlays)
             }
             AlbumArtStorage.bindArtistArt(binding.ivTopArtist1Art, top1.artist)
+            binding.rowTopArtist1.setOnClickListener {
+                showArtistDetailDialog(top1.artist)
+            }
             binding.rowTopArtist1.setOnLongClickListener {
                 promptPickCustomCover(title = null, artist = top1.artist)
                 true
@@ -1457,6 +1740,9 @@ class MainActivity : AppCompatActivity() {
                 formatPlays(top2.totalPlays)
             }
             AlbumArtStorage.bindArtistArt(binding.ivTopArtist2Art, top2.artist)
+            binding.rowTopArtist2.setOnClickListener {
+                showArtistDetailDialog(top2.artist)
+            }
             binding.rowTopArtist2.setOnLongClickListener {
                 promptPickCustomCover(title = null, artist = top2.artist)
                 true
@@ -1472,6 +1758,9 @@ class MainActivity : AppCompatActivity() {
                 formatPlays(top3.totalPlays)
             }
             AlbumArtStorage.bindArtistArt(binding.ivTopArtist3Art, top3.artist)
+            binding.rowTopArtist3.setOnClickListener {
+                showArtistDetailDialog(top3.artist)
+            }
             binding.rowTopArtist3.setOnLongClickListener {
                 promptPickCustomCover(title = null, artist = top3.artist)
                 true
@@ -1493,6 +1782,9 @@ class MainActivity : AppCompatActivity() {
                 formatPlays(artist.totalPlays)
             }
             AlbumArtStorage.bindArtistArt(rowBinding.ivArtistRowArt, artist.artist)
+            rowBinding.root.setOnClickListener {
+                showArtistDetailDialog(artist.artist)
+            }
             rowBinding.root.setOnLongClickListener {
                 promptPickCustomCover(title = null, artist = artist.artist)
                 true
@@ -1594,5 +1886,12 @@ class MainActivity : AppCompatActivity() {
         private const val KEY_SINCE_TIMESTAMP = "since_timestamp_ms"
         private const val KEY_DURATION_IN_MINUTES = "duration_in_minutes"
         private const val KEY_QUICK_TOP_LIMIT = "quick_top_limit"
+    }
+
+    private fun purgeZeroByteArtFiles() {
+        runCatching {
+            filesDir.walkTopDown().filter { it.isFile && it.length() < 256L && (it.name.endsWith(".jpg") || it.name.endsWith(".png") || it.name.endsWith(".webp")) }
+                .forEach { it.delete() }
+        }
     }
 }

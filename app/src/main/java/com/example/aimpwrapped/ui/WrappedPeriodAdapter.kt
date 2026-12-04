@@ -19,6 +19,8 @@ data class WrappedPeriodItem(
 class WrappedPeriodAdapter(
     private val onPeriodClick: (WrappedPeriodItem) -> Unit
 ) : ListAdapter<WrappedPeriodItem, WrappedPeriodAdapter.WrappedViewHolder>(DiffCallback) {
+    var trendsByPeriodKey: Map<String, PeriodTrendInfo> = emptyMap()
+
 
     var sortByDuration: Boolean = false
         set(value) {
@@ -35,7 +37,25 @@ class WrappedPeriodAdapter(
 
     override fun onBindViewHolder(holder: WrappedViewHolder, position: Int) {
         holder.bind(getItem(position), sortByDuration)
-    }
+    
+        val trendBadge = holder.itemView.findViewById<android.widget.TextView>(com.example.aimpwrapped.R.id.tvPeriodTrendBadge)
+        if (trendBadge != null) {
+            val currentItem = getItem(position)
+            val trend = trendsByPeriodKey[currentItem.range.key]
+            if (trend == null) {
+                trendBadge.visibility = android.view.View.GONE
+            } else {
+                trendBadge.visibility = android.view.View.VISIBLE
+                trendBadge.text = trend.badgeText
+                val colorRes = when {
+                    trend.badgeText.startsWith("★") -> com.example.aimpwrapped.R.color.wrapped_gold
+                    trend.isPositive -> com.example.aimpwrapped.R.color.wrapped_green
+                    else -> com.example.aimpwrapped.R.color.text_secondary
+                }
+                trendBadge.setTextColor(androidx.core.content.ContextCompat.getColor(holder.itemView.context, colorRes))
+            }
+        }
+}
 
     class WrappedViewHolder(
         private val binding: ItemWrappedPeriodBinding,

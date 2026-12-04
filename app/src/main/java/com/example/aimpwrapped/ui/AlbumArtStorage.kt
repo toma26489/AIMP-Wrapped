@@ -180,13 +180,35 @@ object AlbumArtStorage {
         }.getOrDefault(false)
     }
 
-    fun bindTrackArt(imageView: ImageView, title: String, artist: String) {
+    suspend fun saveResolvedBitmap(
+        context: Context,
+        title: String?,
+        artist: String,
+        bitmap: android.graphics.Bitmap
+    ): Boolean = withContext(Dispatchers.IO) {
+        runCatching {
+            val decoded = bitmap ?: return@runCatching false
+
+            if (!title.isNullOrBlank()) {
+                saveAlbumArt(context, title, artist, decoded)
+            } else {
+                saveArtistArtOnly(context, artist, decoded)
+            }
+            true
+        }.getOrDefault(false)
+    }
+
+    fun bindTrackArt(imageView: ImageView, title: String, artist: String) {        // fallback_artist_art_applied
+
         val cleanTitle = title.trim()
         val cleanArtist = AppDatabase.sanitizeArtist(artist)
         val trackKey = "track_${sha256Short("${cleanArtist.lowercase()}|${cleanTitle.lowercase()}")}"
         val artistKey = "artist_${sha256Short(cleanArtist.lowercase())}"
         bindKeys(imageView, listOf(trackKey, artistKey))
-    }
+    
+        if (imageView.tag == null || imageView.tag.toString().contains("default") || imageView.drawable == null) {
+            bindArtistArt(imageView, artist)
+        }}
 
     fun bindArtistArt(imageView: ImageView, artist: String) {
         val cleanArtist = AppDatabase.sanitizeArtist(artist)
@@ -263,5 +285,11 @@ object AlbumArtStorage {
     private fun sha256Short(input: String): String {
         val digest = MessageDigest.getInstance("SHA-256").digest(input.toByteArray(Charsets.UTF_8))
         return digest.take(8).joinToString("") { "%02x".format(it) }
+    }
+
+
+    suspend fun forceRescanAllTracksArt(context: android.content.Context, tracks: List<com.example.aimpwrapped.data.TrackEntity>) {
+        memoryCache.evictAll()
+        scanAllTracksArt(context, tracks)
     }
 }

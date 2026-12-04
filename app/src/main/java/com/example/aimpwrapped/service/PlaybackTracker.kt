@@ -12,164 +12,204 @@ import kotlinx.coroutines.launch
 class PlaybackTracker(
     private val scope: CoroutineScope,
     private val onRecordPlay: (title: String, artist: String) -> Unit,
-    private val onAddListeningTime: (title: String, artist: String, durationMs: Long) -> Unit
+    private val onAddListeningTime: (title: String, artist: String, durationMs: Long) -> Unit,
+    private val resolveTrackDurationMs: (title: String, artist: String) -> Long = { _, _ -> 0L }
 ) {
-    private data class TrackKey(val title: String, val artist: String)
+    private var activeTrackKey: String? = null
+    private var activeTitle: String = ""
+    private var activeArtist: String = ""
+    private var activeTrackDurationMs: Long = 0L
 
-    private var currentTrack: TrackKey? = null
-    private var recordedForCurrentSession: Boolean = false
-    private var wasPlaying: Boolean = false
-    private var lastTickElapsedMs: Long = 0L
-    private var lastKnownPositionMs: Long = 0L
-    private var lastUpdateElapsedMs: Long = 0L
+    private var isCurrentlyPlaying: Boolean = false
+    private var hasValidatedCurrentListen: Boolean = false
 
-    private var thirtySecJob: Job? = null
+    private var lastAccountedRealtimeMs: Long = 0L
+    private var currentSessionListenedMs: Long = 0L
+    private var maxReachedPositionMs: Long = 0L
+
     private var tickerJob: Job? = null
 
     fun onTrackAndStateUpdate(
         title: String,
         artist: String,
         playbackState: PlaybackState?,
-        nowElapsedMs: Long = SystemClock.elapsedRealtime()
+        trackDurationMs: Long = 0L
     ) {
         val cleanTitle = title.trim()
+        val cleanArtist = artist.trim().ifEmpty { "Artiste inconnu" }
         if (cleanTitle.isEmpty()) return
-        val cleanArtist = AppDatabase.sanitizeArtist(artist)
 
-        val key = TrackKey(cleanTitle, cleanArtist)
-        val isPlaying = playbackState?.state == PlaybackState.STATE_PLAYING
+        val nowRealtime = SystemClock.elapsedRealtime()
+        val newKey = buildTrackKey(cleanTitle, cleanArtist)
+        val stateCode = playbackState?.state ?: PlaybackState.STATE_NONE
+        val isPlaying = stateCode == PlaybackState.STATE_PLAYING
+        val positionMs = playbackState?.position ?: -1L
 
-        val reportedPos = playbackState?.position ?: PlaybackState.PLAYBACK_POSITION_UNKNOWN
-        val hasValidPos = reportedPos != PlaybackState.PLAYBACK_POSITION_UNKNOWN && reportedPos >= 0L
-        val effectivePos = if (hasValidPos && playbackState != null) {
-            if (isPlaying && playbackState.lastPositionUpdateTime > 0L) {
-                val delta = (nowElapsedMs - playbackState.lastPositionUpdateTime).coerceAtLeast(0L)
-                val speed = if (playbackState.playbackSpeed > 0f) playbackState.playbackSpeed else 1f
-                reportedPos + (delta * speed).toLong()
-            } else {
-                reportedPos
+        // 1. Changement de morceau : finaliser et valider le morceau précédent s'il a été écouté jusqu'au bout
+        if (activeTrackKey != null && activeTrackKey != newKey) {
+            if (isCurrentlyPlaying) {
+                accumulateRealtime(nowRealtime)
             }
-        } else {
-            0L
+            evaluateAndCommitListenIfComplete()
+            resetSessionState()
         }
-
-        if (currentTrack != key) {
-            flushElapsedTime(nowElapsedMs)
-            cancelJobs()
-            currentTrack = key
-            recordedForCurrentSession = false
-            wasPlaying = isPlaying
-            lastTickElapsedMs = if (isPlaying) nowElapsedMs else 0L
-            lastKnownPositionMs = if (hasValidPos) effectivePos else 0L
-            lastUpdateElapsedMs = nowElapsedMs
-
-            if (isPlaying) {
-                startThirtySecondJob(key)
-                startTickerJob()
-            }
-            return
-        }
-
-        val previousEstimatedPos = if (wasPlaying) {
-            lastKnownPositionMs + (nowElapsedMs - lastUpdateElapsedMs).coerceAtLeast(0L)
-        } else {
-            lastKnownPositionMs
-        }
-
-        val restartedFromBeginning = hasValidPos &&
-            effectivePos <= RESTART_START_THRESHOLD_MS &&
-            previousEstimatedPos >= RESTART_MIN_PREVIOUS_POS_MS &&
-            effectivePos < previousEstimatedPos - RESTART_MIN_DROP_MS
-
-        if (restartedFromBeginning) {
-            flushElapsedTime(nowElapsedMs)
-            thirtySecJob?.cancel()
-            thirtySecJob = null
-            recordedForCurrentSession = false
-        }
-
-        lastKnownPositionMs = if (hasValidPos) effectivePos else previousEstimatedPos
-        lastUpdateElapsedMs = nowElapsedMs
 
         if (isPlaying) {
-            if (!wasPlaying) {
-                wasPlaying = true
-                lastTickElapsedMs = nowElapsedMs
+            if (activeTrackKey != newKey) {
+                activeTrackKey = newKey
+                activeTitle = cleanTitle
+                activeArtist = cleanArtist
+                activeTrackDurationMs = if (trackDurationMs > 5_000L) {
+                    trackDurationMs
+                } else {
+                    resolveTrackDurationMs(cleanTitle, cleanArtist)
+                }
+                hasValidatedCurrentListen = false
+                currentSessionListenedMs = 0L
+                maxReachedPositionMs = if (positionMs > 0L) positionMs else 0L
+            } else {
+                if (isCurrentlyPlaying) {
+                    accumulateRealtime(nowRealtime)
+                }
+                activeTitle = cleanTitle
+                activeArtist = cleanArtist
+                if (trackDurationMs > 5_000L && activeTrackDurationMs <= 5_000L) {
+                    activeTrackDurationMs = trackDurationMs
+                }
+
+                // Détection d'une boucle (Repeat 1) après avoir terminé l'écoute précédente
+                val restartedAfterCompletion = hasValidatedCurrentListen &&
+                    positionMs in 0L..4_999L &&
+                    maxReachedPositionMs >= 30_000L
+
+                if (restartedAfterCompletion) {
+                    hasValidatedCurrentListen = false
+                    currentSessionListenedMs = 0L
+                    maxReachedPositionMs = positionMs.coerceAtLeast(0L)
+                } else if (positionMs > maxReachedPositionMs) {
+                    maxReachedPositionMs = positionMs
+                }
             }
-            if (!recordedForCurrentSession && thirtySecJob?.isActive != true) {
-                startThirtySecondJob(key)
-            }
-            if (tickerJob?.isActive != true) {
-                startTickerJob()
-            }
+
+            isCurrentlyPlaying = true
+            lastAccountedRealtimeMs = nowRealtime
+            evaluateAndCommitListenIfComplete()
+            startTickerIfNeeded()
         } else {
-            if (wasPlaying) {
-                flushElapsedTime(nowElapsedMs)
-                wasPlaying = false
+            if (isCurrentlyPlaying) {
+                accumulateRealtime(nowRealtime)
+                isCurrentlyPlaying = false
             }
-            lastTickElapsedMs = 0L
-            cancelJobs()
+            if (positionMs > maxReachedPositionMs) {
+                maxReachedPositionMs = positionMs
+            }
+            evaluateAndCommitListenIfComplete()
+            lastAccountedRealtimeMs = 0L
+            stopTicker()
         }
     }
 
     fun onPlaybackStopped() {
-        flushElapsedTime(SystemClock.elapsedRealtime())
-        wasPlaying = false
-        lastTickElapsedMs = 0L
-        cancelJobs()
+        val nowRealtime = SystemClock.elapsedRealtime()
+        if (isCurrentlyPlaying) {
+            accumulateRealtime(nowRealtime)
+            isCurrentlyPlaying = false
+        }
+        evaluateAndCommitListenIfComplete()
+        lastAccountedRealtimeMs = 0L
+        stopTicker()
     }
 
     fun release() {
-        flushElapsedTime(SystemClock.elapsedRealtime())
-        wasPlaying = false
-        lastTickElapsedMs = 0L
-        cancelJobs()
+        onPlaybackStopped()
+        resetSessionState()
     }
 
-    private fun flushElapsedTime(nowElapsedMs: Long) {
-        val track = currentTrack ?: return
-        if (!wasPlaying || lastTickElapsedMs <= 0L) return
-        val delta = (nowElapsedMs - lastTickElapsedMs).coerceAtLeast(0L)
-        lastTickElapsedMs = nowElapsedMs
-        if (delta in 1L..MAX_SINGLE_CHUNK_MS) {
-            onAddListeningTime(track.title, track.artist, delta)
-        }
+    private fun resetSessionState() {
+        activeTrackKey = null
+        activeTitle = ""
+        activeArtist = ""
+        activeTrackDurationMs = 0L
+        hasValidatedCurrentListen = false
+        currentSessionListenedMs = 0L
+        maxReachedPositionMs = 0L
+        lastAccountedRealtimeMs = 0L
     }
 
-    private fun startThirtySecondJob(targetKey: TrackKey) {
-        thirtySecJob?.cancel()
-        thirtySecJob = scope.launch {
-            delay(REQUIRED_CONSECUTIVE_PLAY_MS)
-            if (currentTrack == targetKey && wasPlaying && !recordedForCurrentSession) {
-                recordedForCurrentSession = true
-                onRecordPlay(targetKey.title, targetKey.artist)
-            }
-        }
-    }
-
-    private fun startTickerJob() {
-        tickerJob?.cancel()
+    private fun startTickerIfNeeded() {
+        if (tickerJob?.isActive == true) return
         tickerJob = scope.launch {
-            while (isActive) {
-                delay(FLUSH_INTERVAL_MS)
-                flushElapsedTime(SystemClock.elapsedRealtime())
+            while (isActive && isCurrentlyPlaying) {
+                delay(TICK_INTERVAL_MS)
+                if (!isCurrentlyPlaying) break
+                accumulateRealtime(SystemClock.elapsedRealtime())
+                evaluateAndCommitListenIfComplete()
             }
         }
     }
 
-    private fun cancelJobs() {
-        thirtySecJob?.cancel()
-        thirtySecJob = null
+    private fun stopTicker() {
         tickerJob?.cancel()
         tickerJob = null
     }
 
+    private fun accumulateRealtime(nowRealtime: Long) {
+        if (lastAccountedRealtimeMs <= 0L || activeTrackKey == null) {
+            lastAccountedRealtimeMs = nowRealtime
+            return
+        }
+        val rawDelta = nowRealtime - lastAccountedRealtimeMs
+        lastAccountedRealtimeMs = nowRealtime
+
+        if (rawDelta in 250L..MAX_SINGLE_FLUSH_MS) {
+            currentSessionListenedMs += rawDelta
+            if (maxReachedPositionMs >= 0L) {
+                maxReachedPositionMs += rawDelta
+            }
+        }
+    }
+
+    private fun evaluateAndCommitListenIfComplete() {
+        if (hasValidatedCurrentListen || activeTrackKey == null || activeTitle.isBlank()) return
+
+        if (activeTrackDurationMs <= 5_000L) {
+            val resolved = resolveTrackDurationMs(activeTitle, activeArtist)
+            if (resolved > 5_000L) {
+                activeTrackDurationMs = resolved
+            }
+        }
+
+        val effectiveProgressMs = maxOf(currentSessionListenedMs, maxReachedPositionMs)
+
+        if (activeTrackDurationMs > 5_000L) {
+            // Condition d'écoute complète : >= 80 % de la durée réelle du morceau
+            val requiredMs = (activeTrackDurationMs * COMPLETION_RATIO).toLong().coerceAtLeast(10_000L)
+            if (effectiveProgressMs >= requiredMs) {
+                hasValidatedCurrentListen = true
+                onRecordPlay(activeTitle, activeArtist)
+                // Crédit exact de 100 % de la durée du titre (ex: 3 écoutes × 4 min = 12 min)
+                onAddListeningTime(activeTitle, activeArtist, activeTrackDurationMs)
+            }
+        } else {
+            // Repli uniquement si la durée du fichier est totalement introuvable (ex: flux radio)
+            if (effectiveProgressMs >= FALLBACK_COMPLETE_MS) {
+                hasValidatedCurrentListen = true
+                onRecordPlay(activeTitle, activeArtist)
+                onAddListeningTime(activeTitle, activeArtist, effectiveProgressMs)
+            }
+        }
+    }
+
+    private fun buildTrackKey(title: String, artist: String): String {
+        val normArtist = AppDatabase.sanitizeArtist(artist).lowercase()
+        val normTitle = title.trim().lowercase()
+        return "$normArtist|$normTitle"
+    }
+
     companion object {
-        private const val REQUIRED_CONSECUTIVE_PLAY_MS = 30_000L
-        private const val FLUSH_INTERVAL_MS = 5_000L
-        private const val MAX_SINGLE_CHUNK_MS = 60_000L
-        private const val RESTART_START_THRESHOLD_MS = 3_500L
-        private const val RESTART_MIN_PREVIOUS_POS_MS = 10_000L
-        private const val RESTART_MIN_DROP_MS = 5_000L
+        private const val TICK_INTERVAL_MS = 3_000L
+        private const val COMPLETION_RATIO = 0.80
+        private const val FALLBACK_COMPLETE_MS = 45_000L
+        private const val MAX_SINGLE_FLUSH_MS = 30L * 60L * 1000L
     }
 }

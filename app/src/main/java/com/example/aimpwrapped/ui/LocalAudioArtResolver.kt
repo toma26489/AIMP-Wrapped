@@ -18,7 +18,9 @@ import java.io.File
 object LocalAudioArtResolver {
 
     fun findAudioUriForTrack(context: Context, title: String, artist: String): Uri? {
-        if (!hasAudioPermission(context)) return null
+        EnhancedCoverFinder.findAudioUri(context, title, artist)?.let { return it }
+
+if (!hasAudioPermission(context)) return null
         val cleanTitle = title.trim()
         if (cleanTitle.isEmpty()) return null
         val cleanArtist = AppDatabase.sanitizeArtist(artist)
@@ -35,7 +37,9 @@ object LocalAudioArtResolver {
     }
 
     fun findCoverForTrack(context: Context, title: String, artist: String): Bitmap? {
-        if (!hasAudioPermission(context)) return null
+        EnhancedCoverFinder.findCoverBitmap(context, title, artist)?.let { return it }
+
+if (!hasAudioPermission(context)) return null
         val cleanTitle = title.trim()
         if (cleanTitle.isEmpty()) return null
         val cleanArtist = AppDatabase.sanitizeArtist(artist)
@@ -135,7 +139,7 @@ object LocalAudioArtResolver {
     }
 
     private fun extractSystemThumbnail(context: Context, contentUri: Uri, albumId: Long): Bitmap? {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val thumb = runCatching {
                 context.contentResolver.loadThumbnail(contentUri, Size(320, 320), null)
             }.getOrNull()
