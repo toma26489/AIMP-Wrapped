@@ -1,0 +1,1256 @@
+package com.example.aimpwrapped
+
+import android.Manifest
+import android.animation.AnimatorSet
+import android.animation.ObjectAnimator
+import android.animation.ValueAnimator
+import android.app.DatePickerDialog
+import android.content.Context
+import android.content.Intent
+import android.content.res.ColorStateList
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.provider.Settings
+import android.view.LayoutInflater
+import android.view.View
+import android.view.animation.AccelerateDecelerateInterpolator
+import android.view.animation.DecelerateInterpolator
+import android.widget.ProgressBar
+import android.widget.SeekBar
+import android.widget.TextView
+import android.widget.Toast
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AppCompatActivity
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.isVisible
+import androidx.core.view.updatePadding
+import androidx.core.widget.doAfterTextChanged
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
+import androidx.recyclerview.widget.LinearLayoutManager
+import com.example.aimpwrapped.data.AppDatabase
+import com.example.aimpwrapped.data.ArtistStat
+import com.example.aimpwrapped.data.ListeningHabits
+import com.example.aimpwrapped.data.PeriodWrappedSummary
+import com.example.aimpwrapped.data.TrackEntity
+import com.example.aimpwrapped.databinding.ActivityMainBinding
+import com.example.aimpwrapped.databinding.DialogListeningHabitsBinding
+import com.example.aimpwrapped.databinding.DialogWrappedStoryBinding
+import com.example.aimpwrapped.databinding.ItemStoryTrackBinding
+import com.example.aimpwrapped.ui.AlbumArtStorage
+import com.example.aimpwrapped.ui.ArtistAdapter
+import com.example.aimpwrapped.ui.AutoBackupManager
+import com.example.aimpwrapped.ui.JsonBackupManager
+import com.example.aimpwrapped.ui.LocalAudioArtResolver
+import com.example.aimpwrapped.ui.PeriodCategory
+import com.example.aimpwrapped.ui.TopTrackAudioPlayer
+import com.example.aimpwrapped.ui.TrackAdapter
+import com.example.aimpwrapped.ui.WrappedPeriodAdapter
+import com.example.aimpwrapped.ui.WrappedPeriodCalculator
+import com.example.aimpwrapped.ui.WrappedPeriodItem
+import com.google.android.material.bottomsheet.BottomSheetBehavior
+import com.google.android.material.bottomsheet.BottomSheetDialog
+import com.google.android.material.button.MaterialButton
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import com.google.android.material.tabs.TabLayout
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class MainActivity : AppCompatActivity() {
+
+    private lateinit var binding: ActivityMainBinding
+    private val trackDao by lazy { AppDatabase.getInstance(applicationContext).trackDao() }
+    private val prefs by lazy { getSharedPreferences("aimp_wrapped_prefs", Context.MODE_PRIVATE) }
+
+    private var pendingArtTargetTitle: String? = null
+    private var pendingArtTargetArtist: String? = null
+
+    private var currentHeroTopTrack: TrackEntity? = null
+    private var equalizerAnimatorSet: AnimatorSet? = null
+    private var isUserSeekingHero = false
+    private var lastDisplayedTotalPlays = -1
+    private var lastDisplayedUniqueTracks = -1
+
+    private val trackAdapter = TrackAdapter(
+        onTrackClick = { track ->
+            toggleTrackAudioWithFeedback(track.title, track.artist)
+        },
+        onTrackLongClick = { track ->
+            promptPickCustomCover(title = track.title, artist = track.artist)
+        }
+    )
+
+    private val artistAdapter = ArtistAdapter { artist ->
+        promptPickCustomCover(title = null, artist = artist.artist)
+    }
+
+    private val wrappedAdapter = WrappedPeriodAdapter { item ->
+        showWrappedSummaryDialog(item.summary, isAutomatic = false, onDismiss = null)
+    }
+
+    private val searchQueryFlow = MutableStateFlow("")
+    private val activeTabFlow = MutableStateFlow(TAB_TRACKS)
+    private val sortModeFlow = MutableStateFlow(SORT_PLAYS)
+    private val sinceTimestampFlow = MutableStateFlow(0L)
+    private val wrappedCategoryFilterFlow = MutableStateFlow<PeriodCategory?>(null)
+    private val allWrappedItemsFlow = MutableStateFlow<List<WrappedPeriodItem>>(emptyList())
+
+    private var latestHabits: ListeningHabits? = null
+
+    private val requestAudioPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            scanExistingLibraryCovers()
+        }
+    }
+
+    private val pickCustomArtLauncher = registerForActivityResult(
+        ActivityResultContracts.GetContent()
+    ) { uri ->
+        val artist = pendingArtTargetArtist
+        val title = pendingArtTargetTitle
+        if (uri != null && !artist.isNullOrBlank()) {
+            lifecycleScope.launch {
+                val ok = AlbumArtStorage.saveCustomArtFromUri(this@MainActivity, title, artist, uri)
+                Toast.makeText(
+                    this@MainActivity,
+                    if (ok) "Pochette enregistrée !" else "Impossible de charger cette image.",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
+    }
+
+    private val exportDocumentLauncher = registerForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri != null) {
+            exportDatabaseToUri(uri)
+        }
+    }
+
+    private val importDocumentLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            promptImportMode(uri)
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        binding = ActivityMainBinding.inflate(layoutInflater)
+        setContentView(binding.root)
+
+        AlbumArtStorage.purgeLegacyPlaceholderCacheIfNeeded(this)
+        applyEdgeToEdgeInsets()
+        initSinceDate()
+        setupUiControls()
+        runHeaderEntranceAnimation()
+        observeDatabase()
+        checkAutomaticPeriodSummaries()
+        triggerWeeklyAutoBackup(force = false)
+        ensureAudioPermissionAndScanCovers()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        updatePermissionBanner()
+        refreshHabitsCard()
+        refreshWrappedArchive()
+        if (LocalAudioArtResolver.hasAudioPermission(this)) {
+            scanExistingLibraryCovers()
+        }
+    }
+
+    override fun onPause() {
+        super.onPause()
+        TopTrackAudioPlayer.pause()
+    }
+
+    override fun onDestroy() {
+        equalizerAnimatorSet?.cancel()
+        TopTrackAudioPlayer.stop()
+        super.onDestroy()
+    }
+
+    private fun runHeaderEntranceAnimation() {
+        val container = binding.headerAnimatedContainer
+        for (i in 0 until container.childCount) {
+            val child = container.getChildAt(i)
+            child.alpha = 0f
+            child.translationY = 28f
+            child.animate()
+                .alpha(1f)
+                .translationY(0f)
+                .setDuration(380L)
+                .setStartDelay(i * 45L)
+                .setInterpolator(DecelerateInterpolator())
+                .start()
+        }
+    }
+
+    private fun animateIntCounter(textView: TextView, fromValue: Int, toValue: Int) {
+        if (fromValue == toValue) {
+            textView.text = toValue.toString()
+            return
+        }
+        val start = if (fromValue < 0) 0 else fromValue
+        ValueAnimator.ofInt(start, toValue).apply {
+            duration = 650L
+            interpolator = DecelerateInterpolator()
+            addUpdateListener { anim ->
+                textView.text = (anim.animatedValue as Int).toString()
+            }
+            start()
+        }
+    }
+
+    private fun startEqualizerAnimation() {
+        binding.layoutHeroEqualizer.visibility = View.VISIBLE
+        if (equalizerAnimatorSet?.isRunning == true) return
+
+        val bars = listOf(binding.barEq1, binding.barEq2, binding.barEq3)
+        val durations = listOf(380L, 470L, 330L)
+        val animators = bars.mapIndexed { idx, bar ->
+            bar.pivotY = 14f * resources.displayMetrics.density
+            ObjectAnimator.ofFloat(bar, View.SCALE_Y, 0.25f, 1.0f, 0.4f, 0.9f).apply {
+                duration = durations[idx]
+                repeatCount = ValueAnimator.INFINITE
+                repeatMode = ValueAnimator.REVERSE
+                interpolator = AccelerateDecelerateInterpolator()
+            }
+        }
+
+        equalizerAnimatorSet = AnimatorSet().apply {
+            playTogether(animators)
+            start()
+        }
+    }
+
+    private fun stopEqualizerAnimation() {
+        equalizerAnimatorSet?.cancel()
+        equalizerAnimatorSet = null
+        binding.layoutHeroEqualizer.visibility = View.INVISIBLE
+    }
+
+    private fun toggleTrackAudioWithFeedback(title: String, artist: String) {
+        if (!LocalAudioArtResolver.hasAudioPermission(this)) {
+            ensureAudioPermissionAndScanCovers()
+            Toast.makeText(
+                this,
+                "Autorisez l'accès à Musique et audio pour écouter le morceau.",
+                Toast.LENGTH_LONG
+            ).show()
+            return
+        }
+
+        val started = TopTrackAudioPlayer.toggleTrack(this, title, artist, startAtHook = true)
+        if (!started) {
+            Toast.makeText(
+                this,
+                "Fichier audio introuvable localement pour « $title ».",
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+    }
+
+    private fun ensureAudioPermissionAndScanCovers() {
+        if (LocalAudioArtResolver.hasAudioPermission(this)) {
+            scanExistingLibraryCovers()
+        } else {
+            val perm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                Manifest.permission.READ_MEDIA_AUDIO
+            } else {
+                Manifest.permission.READ_EXTERNAL_STORAGE
+            }
+            requestAudioPermissionLauncher.launch(perm)
+        }
+    }
+
+    private fun scanExistingLibraryCovers() {
+        lifecycleScope.launch {
+            val tracks = withContext(Dispatchers.IO) { trackDao.getAllTracksOnce() }
+            if (tracks.isNotEmpty()) {
+                AlbumArtStorage.scanAllTracksArt(this@MainActivity, tracks)
+            }
+        }
+    }
+
+    private fun promptPickCustomCover(title: String?, artist: String) {
+        val label = if (title != null) "$title — $artist" else artist
+        MaterialAlertDialogBuilder(this)
+            .setTitle("Pochette d'album")
+            .setMessage("Choisir une image depuis votre galerie pour :\n$label")
+            .setPositiveButton("Choisir une image") { _, _ ->
+                pendingArtTargetTitle = title
+                pendingArtTargetArtist = artist
+                pickCustomArtLauncher.launch("image/*")
+            }
+            .setNegativeButton("Annuler", null)
+            .show()
+    }
+
+    private fun applyEdgeToEdgeInsets() {
+        ViewCompat.setOnApplyWindowInsetsListener(binding.rootCoordinator) { _, insets ->
+            val systemBars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+            binding.appBarLayout.updatePadding(top = systemBars.top)
+            binding.recyclerView.updatePadding(bottom = systemBars.bottom + 24)
+            insets
+        }
+    }
+
+    private fun initSinceDate() {
+        val saved = prefs.getLong(KEY_SINCE_TIMESTAMP, -1L)
+        if (saved > 0L) {
+            updateSinceTimestamp(saved)
+        } else {
+            lifecycleScope.launch {
+                val earliest = trackDao.getEarliestPlayTimestamp()
+                val initial = Calendar.getInstance().apply {
+                    if (earliest != null) timeInMillis = earliest
+                    set(Calendar.HOUR_OF_DAY, 0)
+                    set(Calendar.MINUTE, 0)
+                    set(Calendar.SECOND, 0)
+                    set(Calendar.MILLISECOND, 0)
+                }.timeInMillis
+                updateSinceTimestamp(initial)
+            }
+        }
+    }
+
+    private fun updateSinceTimestamp(timestampMs: Long) {
+        sinceTimestampFlow.value = timestampMs
+        prefs.edit().putLong(KEY_SINCE_TIMESTAMP, timestampMs).apply()
+        val formatted = SimpleDateFormat("dd/MM/yyyy", Locale.FRENCH).format(Date(timestampMs))
+        binding.btnPickSinceDate.text = "Depuis le $formatted"
+    }
+
+    private fun setupUiControls() {
+        binding.btnEnableNotifications.setOnClickListener {
+            startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+        }
+
+        binding.btnWrappedPeriods.setOnClickListener {
+            binding.tabLayout.getTabAt(TAB_WRAPPED)?.select()
+            binding.appBarLayout.setExpanded(false, true)
+        }
+
+        binding.btnPickSinceDate.setOnClickListener {
+            openSinceDatePicker()
+        }
+
+        binding.tvAutoBackupStatus.setOnClickListener {
+            triggerWeeklyAutoBackup(force = true)
+        }
+
+        binding.btnHeroPlayPause.setOnClickListener {
+            val top = currentHeroTopTrack ?: return@setOnClickListener
+            it.animate().scaleX(0.92f).scaleY(0.92f).setDuration(80L).withEndAction {
+                it.animate().scaleX(1f).scaleY(1f).setDuration(100L).start()
+            }.start()
+            toggleTrackAudioWithFeedback(top.title, top.artist)
+        }
+
+        binding.seekHeroAudio.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                if (fromUser) {
+                    binding.tvHeroAudioTime.text = formatShortTime(progress)
+                }
+            }
+
+            override fun onStartTrackingTouch(seekBar: SeekBar?) {
+                isUserSeekingHero = true
+            }
+
+            override fun onStopTrackingTouch(seekBar: SeekBar?) {
+                isUserSeekingHero = false
+                seekBar?.let { TopTrackAudioPlayer.seekTo(it.progress) }
+            }
+        })
+
+        binding.cardListeningHabits.setOnClickListener {
+            showDetailedHabitsDialog()
+        }
+
+        binding.btnExportJson.setOnClickListener {
+            val timestamp = SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date())
+            exportDocumentLauncher.launch("aimp_wrapped_backup_$timestamp.json")
+        }
+
+        binding.btnImportJson.setOnClickListener {
+            importDocumentLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+        }
+
+        binding.btnSortByPlays.setOnClickListener {
+            setSortMode(SORT_PLAYS)
+        }
+
+        binding.btnSortByDuration.setOnClickListener {
+            setSortMode(SORT_DURATION)
+        }
+
+        binding.btnFilterWrappedAll.setOnClickListener {
+            setWrappedCategoryFilter(null)
+        }
+        binding.btnFilterWrappedSeasons.setOnClickListener {
+            setWrappedCategoryFilter(PeriodCategory.SEASON)
+        }
+        binding.btnFilterWrappedMonths.setOnClickListener {
+            setWrappedCategoryFilter(PeriodCategory.MONTH)
+        }
+        binding.btnFilterWrappedYears.setOnClickListener {
+            setWrappedCategoryFilter(PeriodCategory.YEAR)
+        }
+
+        binding.recyclerView.layoutManager = LinearLayoutManager(this)
+        binding.recyclerView.adapter = trackAdapter
+
+        binding.etSearch.doAfterTextChanged { text ->
+            searchQueryFlow.value = text?.toString().orEmpty().trim()
+        }
+
+        binding.tabLayout.addOnTabSelectedListener(object : TabLayout.OnTabSelectedListener {
+            override fun onTabSelected(tab: TabLayout.Tab?) {
+                val selectedTab = tab?.position ?: TAB_TRACKS
+                activeTabFlow.value = selectedTab
+                val isWrappedTab = selectedTab == TAB_WRAPPED
+                binding.etSearch.isVisible = !isWrappedTab
+                binding.layoutWrappedFilterBar.isVisible = isWrappedTab
+
+                binding.recyclerView.adapter = when (selectedTab) {
+                    TAB_TRACKS -> trackAdapter
+                    TAB_ARTISTS -> artistAdapter
+                    else -> wrappedAdapter
+                }
+            }
+
+            override fun onTabUnselected(tab: TabLayout.Tab?) = Unit
+            override fun onTabReselected(tab: TabLayout.Tab?) = Unit
+        })
+
+        updateSortButtonsAppearance(SORT_PLAYS)
+        updateWrappedFilterButtonsAppearance(null)
+    }
+
+    private fun setWrappedCategoryFilter(category: PeriodCategory?) {
+        wrappedCategoryFilterFlow.value = category
+        updateWrappedFilterButtonsAppearance(category)
+    }
+
+    private fun updateWrappedFilterButtonsAppearance(selected: PeriodCategory?) {
+        val purple = ContextCompat.getColor(this, R.color.wrapped_purple)
+        val textPrimary = ContextCompat.getColor(this, R.color.text_primary)
+        val textSecondary = ContextCompat.getColor(this, R.color.text_secondary)
+        val strokeSubtle = ContextCompat.getColor(this, R.color.stroke_subtle)
+        val transparent = ContextCompat.getColor(this, android.R.color.transparent)
+
+        val mapping: List<Pair<MaterialButton, PeriodCategory?>> = listOf(
+            binding.btnFilterWrappedAll to null,
+            binding.btnFilterWrappedSeasons to PeriodCategory.SEASON,
+            binding.btnFilterWrappedMonths to PeriodCategory.MONTH,
+            binding.btnFilterWrappedYears to PeriodCategory.YEAR
+        )
+
+        for ((button, cat) in mapping) {
+            if (cat == selected) {
+                button.backgroundTintList = ColorStateList.valueOf(purple)
+                button.setTextColor(textPrimary)
+                button.strokeWidth = 0
+            } else {
+                button.backgroundTintList = ColorStateList.valueOf(transparent)
+                button.setTextColor(textSecondary)
+                button.strokeWidth = 2
+                button.strokeColor = ColorStateList.valueOf(strokeSubtle)
+            }
+        }
+    }
+
+    private fun setSortMode(mode: Int) {
+        sortModeFlow.value = mode
+        val isDuration = mode == SORT_DURATION
+        trackAdapter.sortByDuration = isDuration
+        artistAdapter.sortByDuration = isDuration
+        wrappedAdapter.sortByDuration = isDuration
+        updateSortButtonsAppearance(mode)
+    }
+
+    private fun updateSortButtonsAppearance(mode: Int) {
+        val green = ContextCompat.getColor(this, R.color.wrapped_green)
+        val darkBg = ContextCompat.getColor(this, R.color.bg_primary)
+        val textSecondary = ContextCompat.getColor(this, R.color.text_secondary)
+        val strokeSubtle = ContextCompat.getColor(this, R.color.stroke_subtle)
+        val transparent = ContextCompat.getColor(this, android.R.color.transparent)
+
+        if (mode == SORT_PLAYS) {
+            binding.btnSortByPlays.backgroundTintList = ColorStateList.valueOf(green)
+            binding.btnSortByPlays.setTextColor(darkBg)
+            binding.btnSortByPlays.strokeWidth = 0
+
+            binding.btnSortByDuration.backgroundTintList = ColorStateList.valueOf(transparent)
+            binding.btnSortByDuration.setTextColor(textSecondary)
+            binding.btnSortByDuration.strokeWidth = 2
+            binding.btnSortByDuration.strokeColor = ColorStateList.valueOf(strokeSubtle)
+        } else {
+            binding.btnSortByDuration.backgroundTintList = ColorStateList.valueOf(green)
+            binding.btnSortByDuration.setTextColor(darkBg)
+            binding.btnSortByDuration.strokeWidth = 0
+
+            binding.btnSortByPlays.backgroundTintList = ColorStateList.valueOf(transparent)
+            binding.btnSortByPlays.setTextColor(textSecondary)
+            binding.btnSortByPlays.strokeWidth = 2
+            binding.btnSortByPlays.strokeColor = ColorStateList.valueOf(strokeSubtle)
+        }
+    }
+
+    private fun refreshWrappedArchive() {
+        lifecycleScope.launch {
+            val items = withContext(Dispatchers.IO) {
+                val earliest = trackDao.getEarliestPlayTimestamp()
+                val ranges = WrappedPeriodCalculator.generateAllPeriodsSince(earliest)
+                val built = ArrayList<WrappedPeriodItem>(ranges.size)
+                for (range in ranges) {
+                    val summary = trackDao.getSummaryForRange(
+                        range.key,
+                        range.label,
+                        range.startMs,
+                        range.endMs
+                    )
+                    if (summary.totalPlays > 0 || range.isOngoing) {
+                        built.add(WrappedPeriodItem(range = range, summary = summary))
+                    }
+                }
+                built
+            }
+            allWrappedItemsFlow.value = items
+        }
+    }
+
+    private fun triggerWeeklyAutoBackup(force: Boolean) {
+        lifecycleScope.launch {
+            val status = AutoBackupManager.runWeeklyBackupIfNeeded(this@MainActivity, trackDao, force)
+            binding.tvAutoBackupStatus.text = status.savedLocationMessage
+            if (force && status.justCreatedNow) {
+                Toast.makeText(
+                    this@MainActivity,
+                    "Sauvegarde automatique enregistrée dans Téléchargements/AIMP Wrapped",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
+    }
+
+    private fun refreshHabitsCard() {
+        lifecycleScope.launch {
+            val habits = trackDao.getListeningHabits()
+            latestHabits = habits
+            if (!habits.hasData) {
+                binding.tvHabitChronotype.text = "Profil horaire : en attente d'écoutes"
+                binding.tvHabitFavoriteDay.text = "Jour préféré : —"
+                binding.tvHabitBestDay.text = "Record en 1 jour : —"
+            } else {
+                binding.tvHabitChronotype.text = habits.chronotypeTitle
+                binding.tvHabitFavoriteDay.text = "Jour préféré : ${habits.favoriteDayLabel}"
+                binding.tvHabitBestDay.text = "Record en 1 jour : ${habits.bestSingleDayLabel}"
+            }
+        }
+    }
+
+    private fun showDetailedHabitsDialog() {
+        val habits = latestHabits
+        if (habits == null || !habits.hasData) {
+            Toast.makeText(this, "Pas encore assez de données d'écoute.", Toast.LENGTH_SHORT).show()
+            return
+        }
+
+        val dialog = BottomSheetDialog(this)
+        val sheetBinding = DialogListeningHabitsBinding.inflate(LayoutInflater.from(this))
+        dialog.setContentView(sheetBinding.root)
+        dialog.behavior.state = BottomSheetBehavior.STATE_EXPANDED
+
+        sheetBinding.tvDialogChronotypeTitle.text = habits.chronotypeTitle
+        sheetBinding.tvDialogChronotypeSub.text = habits.chronotypeSubtitle
+        sheetBinding.tvDialogBestDay.text = habits.bestSingleDayLabel
+
+        val slotBars: List<Pair<ProgressBar, TextView>> = listOf(
+            sheetBinding.pbSlot0 to sheetBinding.tvSlot0Val,
+            sheetBinding.pbSlot1 to sheetBinding.tvSlot1Val,
+            sheetBinding.pbSlot2 to sheetBinding.tvSlot2Val,
+            sheetBinding.pbSlot3 to sheetBinding.tvSlot3Val
+        )
+        val maxSlot = (habits.slotDurationsMs.maxOrNull() ?: 1L).coerceAtLeast(1L)
+        habits.slotDurationsMs.forEachIndexed { i, dur ->
+            if (i < slotBars.size) {
+                val (pb, tv) = slotBars[i]
+                tv.text = WrappedPeriodCalculator.formatDuration(dur)
+                val targetProgress = ((dur * 1000L) / maxSlot).toInt().coerceIn(0, 1000)
+                ObjectAnimator.ofInt(pb, "progress", 0, targetProgress).apply {
+                    duration = 650L
+                    startDelay = i * 90L
+                    interpolator = DecelerateInterpolator()
+                    start()
+                }
+            }
+        }
+
+        val dayBars: List<Pair<View, TextView>> = listOf(
+            sheetBinding.barDay0 to sheetBinding.tvDayLbl0,
+            sheetBinding.barDay1 to sheetBinding.tvDayLbl1,
+            sheetBinding.barDay2 to sheetBinding.tvDayLbl2,
+            sheetBinding.barDay3 to sheetBinding.tvDayLbl3,
+            sheetBinding.barDay4 to sheetBinding.tvDayLbl4,
+            sheetBinding.barDay5 to sheetBinding.tvDayLbl5,
+            sheetBinding.barDay6 to sheetBinding.tvDayLbl6
+        )
+        val maxDay = (habits.dayOfWeekDurationsMs.maxOrNull() ?: 1L).coerceAtLeast(1L)
+        val bestDayIdx = habits.dayOfWeekDurationsMs.indices.maxByOrNull { habits.dayOfWeekDurationsMs[it] } ?: -1
+        val density = resources.displayMetrics.density
+        val minBarPx = (6f * density).toInt()
+        val maxBarPx = (86f * density).toInt()
+
+        val greenColor = ContextCompat.getColor(this, R.color.wrapped_green)
+        val purpleColor = ContextCompat.getColor(this, R.color.wrapped_purple)
+
+        habits.dayOfWeekDurationsMs.forEachIndexed { i, dur ->
+            if (i < dayBars.size) {
+                val (barView, lblView) = dayBars[i]
+                val isBest = (i == bestDayIdx && dur > 0L)
+                barView.backgroundTintList = ColorStateList.valueOf(if (isBest) greenColor else purpleColor)
+                if (isBest) {
+                    lblView.setTextColor(greenColor)
+                }
+                val targetHeight = if (dur <= 0L) {
+                    minBarPx
+                } else {
+                    (minBarPx + ((dur.toDouble() / maxDay.toDouble()) * (maxBarPx - minBarPx)).toInt())
+                }
+                ValueAnimator.ofInt(minBarPx, targetHeight).apply {
+                    duration = 600L
+                    startDelay = 150L + (i * 55L)
+                    interpolator = DecelerateInterpolator()
+                    addUpdateListener { anim ->
+                        val lp = barView.layoutParams
+                        lp.height = anim.animatedValue as Int
+                        barView.layoutParams = lp
+                    }
+                    start()
+                }
+            }
+        }
+
+        sheetBinding.btnCloseHabitsDialog.setOnClickListener {
+            dialog.dismiss()
+        }
+
+        dialog.show()
+    }
+
+    private fun openSinceDatePicker() {
+        val cal = Calendar.getInstance().apply {
+            timeInMillis = sinceTimestampFlow.value.takeIf { it > 0L } ?: System.currentTimeMillis()
+        }
+        DatePickerDialog(
+            this,
+            { _, year, month, dayOfMonth ->
+                val chosen = Calendar.getInstance().apply {
+                    set(year, month, dayOfMonth, 0, 0, 0)
+                    set(Calendar.MILLISECOND, 0)
+                }
+                updateSinceTimestamp(chosen.timeInMillis)
+            },
+            cal.get(Calendar.YEAR),
+            cal.get(Calendar.MONTH),
+            cal.get(Calendar.DAY_OF_MONTH)
+        ).show()
+    }
+
+    private fun checkAutomaticPeriodSummaries() {
+        lifecycleScope.launch {
+            val now = System.currentTimeMillis()
+            val cal = Calendar.getInstance().apply { timeInMillis = now }
+            val isFirstOfMonth = cal.get(Calendar.DAY_OF_MONTH) == 1
+
+            val candidates = listOf(
+                WrappedPeriodCalculator.getPreviousCompletedYear(now),
+                WrappedPeriodCalculator.getPreviousCompletedSeason(now),
+                WrappedPeriodCalculator.getPreviousCompletedMonth(now)
+            )
+
+            val queue = ArrayList<PeriodWrappedSummary>()
+            for (period in candidates) {
+                val alreadyShown = prefs.getBoolean("shown_${period.key}", false)
+                if (!alreadyShown) {
+                    val summary = trackDao.getSummaryForRange(
+                        period.key,
+                        period.label,
+                        period.startMs,
+                        period.endMs
+                    )
+                    if (summary.totalPlays > 0 && (isFirstOfMonth || !period.key.startsWith("MONTH_"))) {
+                        queue.add(summary)
+                    } else if (summary.totalPlays == 0) {
+                        prefs.edit().putBoolean("shown_${period.key}", true).apply()
+                    }
+                }
+            }
+
+            if (queue.isNotEmpty()) {
+                showSummaryQueue(queue, 0)
+            }
+        }
+    }
+
+    private fun showSummaryQueue(summaries: List<PeriodWrappedSummary>, index: Int) {
+        if (index >= summaries.size) return
+        val current = summaries[index]
+        prefs.edit().putBoolean("shown_${current.periodKey}", true).apply()
+        showWrappedSummaryDialog(current, isAutomatic = true) {
+            showSummaryQueue(summaries, index + 1)
+        }
+    }
+
+    private fun showWrappedSummaryDialog(
+        summary: PeriodWrappedSummary,
+        isAutomatic: Boolean,
+        onDismiss: (() -> Unit)?
+    ) {
+        val byDuration = sortModeFlow.value == SORT_DURATION
+        val orderedArtists = if (byDuration) {
+            summary.topArtists.sortedWith(
+                compareByDescending<ArtistStat> { it.totalDurationMs }.thenByDescending { it.totalPlays }
+            ).take(3)
+        } else {
+            summary.topArtists.take(3)
+        }
+
+        val orderedTracks = if (byDuration) {
+            summary.topTracks.sortedWith(
+                compareByDescending<TrackEntity> { it.totalDurationMs }.thenByDescending { it.playCount }
+            ).take(5)
+        } else {
+            summary.topTracks.take(5)
+        }
+
+        val dialog = BottomSheetDialog(this)
+        val sheetBinding = DialogWrappedStoryBinding.inflate(LayoutInflater.from(this))
+        dialog.setContentView(sheetBinding.root)
+        dialog.behavior.state = BottomSheetBehavior.STATE_EXPANDED
+
+        sheetBinding.tvStoryBadge.text = if (isAutomatic) "BILAN AUTOMATIQUE" else "BILAN WRAPPED"
+        sheetBinding.tvStoryTitle.text = summary.periodLabel
+        sheetBinding.tvStoryDuration.text = WrappedPeriodCalculator.formatDuration(summary.totalDurationMs)
+        sheetBinding.tvStoryPlays.text = summary.totalPlays.toString()
+        sheetBinding.tvStoryTracks.text = summary.uniqueTracks.toString()
+
+        if (summary.totalPlays == 0) {
+            sheetBinding.tvStoryEmptyMessage.isVisible = true
+            sheetBinding.layoutStoryContent.isVisible = false
+            sheetBinding.btnStoryShare.isVisible = false
+        } else {
+            sheetBinding.tvStoryEmptyMessage.isVisible = false
+            sheetBinding.layoutStoryContent.isVisible = true
+            sheetBinding.btnStoryShare.isVisible = true
+
+            val topTrack = orderedTracks.firstOrNull()
+            if (topTrack != null) {
+                sheetBinding.cardStoryTopTrack.isVisible = true
+                sheetBinding.tvStoryTopTrackTitle.text = topTrack.title
+                sheetBinding.tvStoryTopTrackArtist.text = topTrack.artist
+                sheetBinding.tvStoryTopTrackMeta.text =
+                    "${formatPlays(topTrack.playCount)} • ${WrappedPeriodCalculator.formatDuration(topTrack.totalDurationMs)}"
+                AlbumArtStorage.bindTrackArt(sheetBinding.ivStoryTopTrackArt, topTrack.title, topTrack.artist)
+
+                val topKey = TopTrackAudioPlayer.buildTrackKey(topTrack.title, topTrack.artist)
+                val initialState = TopTrackAudioPlayer.playbackStateFlow.value
+                sheetBinding.btnStoryPlayTopTrack.text =
+                    if (initialState.activeTrackKey == topKey && initialState.isPlaying) "⏸ Pause" else "▶ Écouter"
+
+                sheetBinding.btnStoryPlayTopTrack.setOnClickListener {
+                    toggleTrackAudioWithFeedback(topTrack.title, topTrack.artist)
+                    val updated = TopTrackAudioPlayer.playbackStateFlow.value
+                    sheetBinding.btnStoryPlayTopTrack.text =
+                        if (updated.activeTrackKey == topKey && updated.isPlaying) "⏸ Pause" else "▶ Écouter"
+                }
+            } else {
+                sheetBinding.cardStoryTopTrack.isVisible = false
+            }
+
+            // Podium Top 3 Artistes
+            val artistRows = listOf(
+                Triple(sheetBinding.rowStoryArtist1, sheetBinding.ivStoryArtist1Art, sheetBinding.tvStoryArtist1Name to sheetBinding.tvStoryArtist1Stat),
+                Triple(sheetBinding.rowStoryArtist2, sheetBinding.ivStoryArtist2Art, sheetBinding.tvStoryArtist2Name to sheetBinding.tvStoryArtist2Stat),
+                Triple(sheetBinding.rowStoryArtist3, sheetBinding.ivStoryArtist3Art, sheetBinding.tvStoryArtist3Name to sheetBinding.tvStoryArtist3Stat)
+            )
+            artistRows.forEachIndexed { idx, (row, img, texts) ->
+                val artist = orderedArtists.getOrNull(idx)
+                if (artist == null) {
+                    row.isVisible = false
+                } else {
+                    row.isVisible = true
+                    texts.first.text = artist.artist
+                    texts.second.text = if (byDuration) {
+                        WrappedPeriodCalculator.formatDuration(artist.totalDurationMs)
+                    } else {
+                        formatPlays(artist.totalPlays)
+                    }
+                    AlbumArtStorage.bindArtistArt(img, artist.artist)
+                }
+            }
+
+            // Top 5 Titres
+            sheetBinding.containerStoryTopTracks.removeAllViews()
+            orderedTracks.forEachIndexed { idx, track ->
+                val rowBinding = ItemStoryTrackBinding.inflate(
+                    LayoutInflater.from(this),
+                    sheetBinding.containerStoryTopTracks,
+                    false
+                )
+                rowBinding.tvStoryTrackRank.text = "#${idx + 1}"
+                rowBinding.tvStoryTrackName.text = track.title
+                rowBinding.tvStoryTrackArtist.text = track.artist
+                rowBinding.tvStoryTrackMetric.text = if (byDuration) {
+                    WrappedPeriodCalculator.formatDuration(track.totalDurationMs)
+                } else {
+                    formatPlays(track.playCount)
+                }
+                AlbumArtStorage.bindTrackArt(rowBinding.ivStoryTrackArt, track.title, track.artist)
+                rowBinding.root.setOnClickListener {
+                    toggleTrackAudioWithFeedback(track.title, track.artist)
+                }
+                sheetBinding.containerStoryTopTracks.addView(rowBinding.root)
+            }
+
+            sheetBinding.btnStoryShare.setOnClickListener {
+                val shareBody = buildString {
+                    append("AIMP Wrapped — ${summary.periodLabel}\n")
+                    append("• Temps d'écoute : ${WrappedPeriodCalculator.formatDuration(summary.totalDurationMs)}\n")
+                    append("• Écoutes : ${summary.totalPlays} (${summary.uniqueTracks} titres)\n\n")
+                    append("TOP ARTISTES\n")
+                    orderedArtists.forEachIndexed { idx, artist ->
+                        append("#${idx + 1} ${artist.artist} (${formatPlays(artist.totalPlays)})\n")
+                    }
+                    append("\nTOP TITRES\n")
+                    orderedTracks.forEachIndexed { idx, track ->
+                        append("#${idx + 1} ${track.title} — ${track.artist} (${formatPlays(track.playCount)})\n")
+                    }
+                }.trim()
+
+                val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_SUBJECT, "AIMP Wrapped — ${summary.periodLabel}")
+                    putExtra(Intent.EXTRA_TEXT, shareBody)
+                }
+                startActivity(Intent.createChooser(sendIntent, "Partager ce bilan Wrapped"))
+            }
+        }
+
+        sheetBinding.btnStoryClose.setOnClickListener {
+            dialog.dismiss()
+        }
+
+        dialog.setOnDismissListener {
+            onDismiss?.invoke()
+        }
+
+        dialog.show()
+    }
+
+    private fun updatePermissionBanner() {
+        val enabledPackages = NotificationManagerCompat.getEnabledListenerPackages(this)
+        val hasAccess = enabledPackages.contains(packageName)
+        binding.cardPermissionBanner.isVisible = !hasAccess
+    }
+
+    private fun observeDatabase() {
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                launch {
+                    trackDao.observeTotalPlays().collect { total ->
+                        animateIntCounter(binding.tvTotalPlays, lastDisplayedTotalPlays, total)
+                        lastDisplayedTotalPlays = total
+                        refreshHabitsCard()
+                        refreshWrappedArchive()
+                    }
+                }
+
+                launch {
+                    trackDao.observeUniqueTrackCount().collect { count ->
+                        animateIntCounter(binding.tvUniqueTracks, lastDisplayedUniqueTracks, count)
+                        lastDisplayedUniqueTracks = count
+                    }
+                }
+
+                launch {
+                    sinceTimestampFlow
+                        .flatMapLatest { since -> trackDao.observeStatsSince(since) }
+                        .collect { stats ->
+                            binding.tvSinceDuration.text = WrappedPeriodCalculator.formatDuration(stats.totalDurationMs)
+                            binding.tvSincePlaysCount.text = "${formatPlays(stats.playCount)} sur la période"
+                        }
+                }
+
+                launch {
+                    combine(
+                        trackDao.observeAllTracks(),
+                        sortModeFlow,
+                        AlbumArtStorage.artUpdatedFlow
+                    ) { tracks, sortMode, _ ->
+                        sortTracks(tracks, sortMode).firstOrNull() to sortMode
+                    }.collect { (topTrack, sortMode) ->
+                        renderHeroTopTrack(topTrack, sortMode == SORT_DURATION)
+                    }
+                }
+
+                launch {
+                    TopTrackAudioPlayer.playbackStateFlow.collect { state ->
+                        val hero = currentHeroTopTrack
+                        val heroKey = if (hero != null) TopTrackAudioPlayer.buildTrackKey(hero.title, hero.artist) else null
+                        val isHeroActive = heroKey != null && state.activeTrackKey == heroKey
+
+                        if (isHeroActive && state.isPlaying) {
+                            binding.btnHeroPlayPause.text = "⏸ Pause"
+                            startEqualizerAnimation()
+                        } else {
+                            binding.btnHeroPlayPause.text = "▶ Écouter"
+                            stopEqualizerAnimation()
+                        }
+
+                        if (isHeroActive && state.durationMs > 0) {
+                            binding.layoutHeroSeekBar.isVisible = true
+                            binding.seekHeroAudio.max = state.durationMs
+                            if (!isUserSeekingHero) {
+                                binding.seekHeroAudio.progress = state.currentPositionMs
+                                binding.tvHeroAudioTime.text = formatShortTime(state.currentPositionMs)
+                            }
+                        } else {
+                            binding.layoutHeroSeekBar.isVisible = false
+                        }
+                    }
+                }
+
+                launch {
+                    combine(
+                        trackDao.observeAllArtists(),
+                        sortModeFlow,
+                        AlbumArtStorage.artUpdatedFlow
+                    ) { artists, sortMode, _ ->
+                        sortArtists(artists, sortMode) to sortMode
+                    }.collect { (sortedArtists, sortMode) ->
+                        renderTop3Artists(sortedArtists, sortMode == SORT_DURATION)
+                    }
+                }
+
+                launch {
+                    combine(
+                        trackDao.observeAllTracks(),
+                        trackDao.observeAllArtists(),
+                        searchQueryFlow,
+                        activeTabFlow,
+                        sortModeFlow
+                    ) { tracks, artists, query, tab, sortMode ->
+                        UiListState(
+                            tracks = sortTracks(filterTracks(tracks, query), sortMode),
+                            artists = sortArtists(filterArtists(artists, query), sortMode),
+                            activeTab = tab,
+                            hasQuery = query.isNotEmpty(),
+                            hasAnyData = tracks.isNotEmpty()
+                        )
+                    }.collect { state ->
+                        when (state.activeTab) {
+                            TAB_TRACKS -> {
+                                trackAdapter.submitList(state.tracks)
+                                updateEmptyState(
+                                    isEmpty = state.tracks.isEmpty(),
+                                    hasQuery = state.hasQuery,
+                                    hasAnyData = state.hasAnyData
+                                )
+                            }
+                            TAB_ARTISTS -> {
+                                artistAdapter.submitList(state.artists)
+                                updateEmptyState(
+                                    isEmpty = state.artists.isEmpty(),
+                                    hasQuery = state.hasQuery,
+                                    hasAnyData = state.hasAnyData
+                                )
+                            }
+                        }
+                    }
+                }
+
+                launch {
+                    combine(
+                        allWrappedItemsFlow,
+                        wrappedCategoryFilterFlow,
+                        activeTabFlow
+                    ) { items, categoryFilter, activeTab ->
+                        val filtered = if (categoryFilter == null) {
+                            items
+                        } else {
+                            items.filter { it.range.category == categoryFilter }
+                        }
+                        filtered to activeTab
+                    }.collect { (filteredItems, activeTab) ->
+                        wrappedAdapter.submitList(filteredItems)
+                        if (activeTab == TAB_WRAPPED) {
+                            binding.tvEmptyState.isVisible = filteredItems.isEmpty()
+                            if (filteredItems.isEmpty()) {
+                                binding.tvEmptyState.text = "Aucun bilan disponible pour cette catégorie."
+                            }
+                        }
+                    }
+                }
+
+                launch {
+                    AlbumArtStorage.artUpdatedFlow.collect {
+                        trackAdapter.notifyDataSetChanged()
+                        artistAdapter.notifyDataSetChanged()
+                        wrappedAdapter.notifyDataSetChanged()
+                    }
+                }
+            }
+        }
+    }
+
+    private fun renderHeroTopTrack(topTrack: TrackEntity?, byDuration: Boolean) {
+        currentHeroTopTrack = topTrack
+        if (topTrack == null) {
+            binding.cardHeroTopTrack.isVisible = false
+            return
+        }
+        binding.cardHeroTopTrack.isVisible = true
+        binding.tvHeroBadge.text = if (byDuration) {
+            "MORCEAU #1 • TEMPS D'ÉCOUTE"
+        } else {
+            "MORCEAU #1 • LE PLUS ÉCOUTÉ"
+        }
+        binding.tvHeroTrackTitle.text = topTrack.title
+        binding.tvHeroTrackArtist.text = topTrack.artist
+        binding.tvHeroTrackStats.text =
+            "${formatPlays(topTrack.playCount)} • ${WrappedPeriodCalculator.formatDuration(topTrack.totalDurationMs)}"
+        AlbumArtStorage.bindTrackArt(binding.ivHeroTrackArt, topTrack.title, topTrack.artist)
+    }
+
+    private fun formatShortTime(ms: Int): String {
+        val totalSec = (ms / 1000).coerceAtLeast(0)
+        val min = totalSec / 60
+        val sec = totalSec % 60
+        return String.format(Locale.US, "%d:%02d", min, sec)
+    }
+
+    private fun sortTracks(tracks: List<TrackEntity>, sortMode: Int): List<TrackEntity> {
+        return if (sortMode == SORT_DURATION) {
+            tracks.sortedWith(
+                compareByDescending<TrackEntity> { it.totalDurationMs }
+                    .thenByDescending { it.playCount }
+                    .thenByDescending { it.lastPlayedAt }
+            )
+        } else {
+            tracks.sortedWith(
+                compareByDescending<TrackEntity> { it.playCount }
+                    .thenByDescending { it.totalDurationMs }
+                    .thenByDescending { it.lastPlayedAt }
+            )
+        }
+    }
+
+    private fun sortArtists(artists: List<ArtistStat>, sortMode: Int): List<ArtistStat> {
+        return if (sortMode == SORT_DURATION) {
+            artists.sortedWith(
+                compareByDescending<ArtistStat> { it.totalDurationMs }
+                    .thenByDescending { it.totalPlays }
+            )
+        } else {
+            artists.sortedWith(
+                compareByDescending<ArtistStat> { it.totalPlays }
+                    .thenByDescending { it.totalDurationMs }
+            )
+        }
+    }
+
+    private fun filterTracks(tracks: List<TrackEntity>, query: String): List<TrackEntity> {
+        if (query.isEmpty()) return tracks
+        return tracks.filter {
+            it.title.contains(query, ignoreCase = true) ||
+                it.artist.contains(query, ignoreCase = true)
+        }
+    }
+
+    private fun filterArtists(artists: List<ArtistStat>, query: String): List<ArtistStat> {
+        if (query.isEmpty()) return artists
+        return artists.filter { it.artist.contains(query, ignoreCase = true) }
+    }
+
+    private fun updateEmptyState(isEmpty: Boolean, hasQuery: Boolean, hasAnyData: Boolean) {
+        binding.tvEmptyState.isVisible = isEmpty
+        if (isEmpty) {
+            binding.tvEmptyState.text = if (hasQuery && hasAnyData) {
+                getString(R.string.empty_search_message)
+            } else {
+                getString(R.string.empty_list_message)
+            }
+        }
+    }
+
+    private fun renderTop3Artists(artists: List<ArtistStat>, byDuration: Boolean) {
+        binding.tvTopArtistsHeader.text = if (byDuration) {
+            "Top 3 Artistes (Temps d'écoute)"
+        } else {
+            getString(R.string.stat_top_artists_title)
+        }
+
+        if (artists.isEmpty()) {
+            binding.tvTopArtistsEmpty.isVisible = true
+            binding.layoutTopArtistsContainer.isVisible = false
+            return
+        }
+
+        binding.tvTopArtistsEmpty.isVisible = false
+        binding.layoutTopArtistsContainer.isVisible = true
+
+        val top1 = artists.getOrNull(0)
+        val top2 = artists.getOrNull(1)
+        val top3 = artists.getOrNull(2)
+
+        binding.rowTopArtist1.visibility = if (top1 != null) View.VISIBLE else View.GONE
+        if (top1 != null) {
+            binding.tvTopArtist1Name.text = top1.artist
+            binding.tvTopArtist1Count.text = if (byDuration) {
+                WrappedPeriodCalculator.formatDuration(top1.totalDurationMs)
+            } else {
+                formatPlays(top1.totalPlays)
+            }
+            AlbumArtStorage.bindArtistArt(binding.ivTopArtist1Art, top1.artist)
+        }
+
+        binding.rowTopArtist2.visibility = if (top2 != null) View.VISIBLE else View.GONE
+        if (top2 != null) {
+            binding.tvTopArtist2Name.text = top2.artist
+            binding.tvTopArtist2Count.text = if (byDuration) {
+                WrappedPeriodCalculator.formatDuration(top2.totalDurationMs)
+            } else {
+                formatPlays(top2.totalPlays)
+            }
+            AlbumArtStorage.bindArtistArt(binding.ivTopArtist2Art, top2.artist)
+        }
+
+        binding.rowTopArtist3.visibility = if (top3 != null) View.VISIBLE else View.GONE
+        if (top3 != null) {
+            binding.tvTopArtist3Name.text = top3.artist
+            binding.tvTopArtist3Count.text = if (byDuration) {
+                WrappedPeriodCalculator.formatDuration(top3.totalDurationMs)
+            } else {
+                formatPlays(top3.totalPlays)
+            }
+            AlbumArtStorage.bindArtistArt(binding.ivTopArtist3Art, top3.artist)
+        }
+    }
+
+    private fun formatPlays(count: Int): String {
+        return if (count <= 1) "$count écoute" else "$count écoutes"
+    }
+
+    private fun exportDatabaseToUri(uri: Uri) {
+        lifecycleScope.launch {
+            runCatching {
+                val tracks = withContext(Dispatchers.IO) { trackDao.getAllTracksOnce() }
+                val history = withContext(Dispatchers.IO) { trackDao.getAllHistoryOnce() }
+                val json = JsonBackupManager.serialize(tracks, history)
+                withContext(Dispatchers.IO) {
+                    contentResolver.openOutputStream(uri)?.bufferedWriter()?.use { writer ->
+                        writer.write(json)
+                    } ?: error("Impossible d'ouvrir le fichier en écriture.")
+                }
+                tracks.size
+            }.onSuccess { exportedCount ->
+                Toast.makeText(
+                    this@MainActivity,
+                    "Export réussi : $exportedCount titre(s) sauvegardé(s).",
+                    Toast.LENGTH_LONG
+                ).show()
+            }.onFailure { error ->
+                Toast.makeText(
+                    this@MainActivity,
+                    "Échec de l'export : ${error.localizedMessage}",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        }
+    }
+
+    private fun promptImportMode(uri: Uri) {
+        MaterialAlertDialogBuilder(this)
+            .setTitle("Importer une sauvegarde JSON")
+            .setMessage("Souhaitez-vous fusionner cette sauvegarde avec vos statistiques actuelles ou remplacer toute la base ?")
+            .setPositiveButton("Fusionner") { _, _ ->
+                importDatabaseFromUri(uri, replaceExisting = false)
+            }
+            .setNegativeButton("Remplacer") { _, _ ->
+                importDatabaseFromUri(uri, replaceExisting = true)
+            }
+            .setNeutralButton("Annuler", null)
+            .show()
+    }
+
+    private fun importDatabaseFromUri(uri: Uri, replaceExisting: Boolean) {
+        lifecycleScope.launch {
+            runCatching {
+                val rawJson = withContext(Dispatchers.IO) {
+                    contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+                        ?: error("Impossible de lire le fichier sélectionné.")
+                }
+                val parsed = JsonBackupManager.deserialize(rawJson)
+                withContext(Dispatchers.IO) {
+                    trackDao.importBackup(parsed.tracks, parsed.history, replaceExisting)
+                }
+            }.onSuccess { count ->
+                refreshWrappedArchive()
+                Toast.makeText(
+                    this@MainActivity,
+                    "Import terminé : $count entrée(s) importée(s).",
+                    Toast.LENGTH_LONG
+                ).show()
+            }.onFailure { error ->
+                Toast.makeText(
+                    this@MainActivity,
+                    "Fichier JSON invalide : ${error.localizedMessage}",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        }
+    }
+
+    private data class UiListState(
+        val tracks: List<TrackEntity>,
+        val artists: List<ArtistStat>,
+        val activeTab: Int,
+        val hasQuery: Boolean,
+        val hasAnyData: Boolean
+    )
+
+    companion object {
+        private const val TAB_TRACKS = 0
+        private const val TAB_ARTISTS = 1
+        private const val TAB_WRAPPED = 2
+        private const val SORT_PLAYS = 0
+        private const val SORT_DURATION = 1
+        private const val KEY_SINCE_TIMESTAMP = "since_timestamp_ms"
+    }
+}

@@ -1,0 +1,267 @@
+package com.example.aimpwrapped.ui
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.drawable.BitmapDrawable
+import android.graphics.drawable.Drawable
+import android.net.Uri
+import android.os.Build
+import android.util.LruCache
+import android.widget.ImageView
+import com.example.aimpwrapped.data.AppDatabase
+import com.example.aimpwrapped.data.TrackEntity
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.FileOutputStream
+import java.security.MessageDigest
+
+object AlbumArtStorage {
+
+    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val memoryCache = object : LruCache<String, Bitmap>(16 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
+    }
+
+    val artUpdatedFlow = MutableStateFlow(0L)
+
+    fun purgeLegacyPlaceholderCacheIfNeeded(context: Context) {
+        val prefs = context.getSharedPreferences("aimp_wrapped_prefs", Context.MODE_PRIVATE)
+        if (prefs.getBoolean("art_cache_v3_purged", false)) return
+
+        val dir = File(context.filesDir, "album_art")
+        if (dir.exists()) {
+            dir.listFiles()?.forEach { it.delete() }
+        }
+        memoryCache.evictAll()
+        prefs.edit().putBoolean("art_cache_v3_purged", true).apply()
+        artUpdatedFlow.update { it + 1 }
+    }
+
+    fun hasCachedTrackArt(context: Context, title: String, artist: String): Boolean {
+        val cleanTitle = title.trim()
+        val cleanArtist = AppDatabase.sanitizeArtist(artist)
+        val trackKey = "track_${sha256Short("${cleanArtist.lowercase()}|${cleanTitle.lowercase()}")}"
+        val file = File(File(context.filesDir, "album_art"), "$trackKey.jpg")
+        return file.exists() && file.length() > 0L
+    }
+
+    fun scanAllTracksArt(context: Context, tracks: List<TrackEntity>) {
+        val appContext = context.applicationContext
+        if (!LocalAudioArtResolver.hasAudioPermission(appContext)) return
+
+        ioScope.launch {
+            var updatedAny = false
+            for (track in tracks) {
+                if (!hasCachedTrackArt(appContext, track.title, track.artist)) {
+                    val bmp = LocalAudioArtResolver.findCoverForTrack(appContext, track.title, track.artist)
+                    if (bmp != null) {
+                        saveAlbumArtSync(appContext, track.title, track.artist, bmp)
+                        updatedAny = true
+                    }
+                }
+            }
+            if (updatedAny) {
+                artUpdatedFlow.update { it + 1 }
+            }
+        }
+    }
+
+    fun toSoftwareBitmap(source: Bitmap?): Bitmap? {
+        if (source == null || source.isRecycled || source.width <= 0 || source.height <= 0) {
+            return null
+        }
+        return runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                source.config == Bitmap.Config.HARDWARE
+            ) {
+                source.copy(Bitmap.Config.ARGB_8888, false)
+            } else {
+                source.copy(Bitmap.Config.ARGB_8888, false)
+            }
+        }.getOrNull()
+    }
+
+    fun drawableToSoftwareBitmap(drawable: Drawable?): Bitmap? {
+        if (drawable == null) return null
+        if (drawable is BitmapDrawable && drawable.bitmap != null) {
+            return toSoftwareBitmap(drawable.bitmap)
+        }
+        val width = drawable.intrinsicWidth.takeIf { it > 0 } ?: 256
+        val height = drawable.intrinsicHeight.takeIf { it > 0 } ?: 256
+        return runCatching {
+            val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(bitmap)
+            drawable.setBounds(0, 0, canvas.width, canvas.height)
+            drawable.draw(canvas)
+            bitmap
+        }.getOrNull()
+    }
+
+    fun saveAlbumArt(context: Context, title: String, artist: String, bitmap: Bitmap) {
+        val appContext = context.applicationContext
+        ioScope.launch {
+            if (saveAlbumArtSync(appContext, title, artist, bitmap)) {
+                artUpdatedFlow.update { it + 1 }
+            }
+        }
+    }
+
+    fun saveAlbumArtSync(context: Context, title: String, artist: String, bitmap: Bitmap): Boolean {
+        val cleanTitle = title.trim()
+        val cleanArtist = AppDatabase.sanitizeArtist(artist)
+        if (cleanTitle.isEmpty()) return false
+        val safeBitmap = toSoftwareBitmap(bitmap) ?: return false
+
+        return runCatching {
+            val scaled = scaleDownBitmap(safeBitmap, 320)
+            val dir = File(context.filesDir, "album_art").apply {
+                if (!exists()) mkdirs()
+            }
+
+            val trackKey = "track_${sha256Short("${cleanArtist.lowercase()}|${cleanTitle.lowercase()}")}"
+            val trackFile = File(dir, "$trackKey.jpg")
+            writeJpeg(scaled, trackFile)
+            memoryCache.put(trackKey, scaled)
+
+            val artistKey = "artist_${sha256Short(cleanArtist.lowercase())}"
+            val artistFile = File(dir, "$artistKey.jpg")
+            writeJpeg(scaled, artistFile)
+            memoryCache.put(artistKey, scaled)
+            true
+        }.getOrDefault(false)
+    }
+
+    fun saveArtistArtOnly(context: Context, artist: String, bitmap: Bitmap) {
+        val cleanArtist = AppDatabase.sanitizeArtist(artist)
+        val safeBitmap = toSoftwareBitmap(bitmap) ?: return
+        val appContext = context.applicationContext
+
+        ioScope.launch {
+            runCatching {
+                val scaled = scaleDownBitmap(safeBitmap, 320)
+                val dir = File(appContext.filesDir, "album_art").apply {
+                    if (!exists()) mkdirs()
+                }
+                val artistKey = "artist_${sha256Short(cleanArtist.lowercase())}"
+                val artistFile = File(dir, "$artistKey.jpg")
+                writeJpeg(scaled, artistFile)
+                memoryCache.put(artistKey, scaled)
+
+                artUpdatedFlow.update { it + 1 }
+            }
+        }
+    }
+
+    suspend fun saveCustomArtFromUri(
+        context: Context,
+        title: String?,
+        artist: String,
+        uri: Uri
+    ): Boolean = withContext(Dispatchers.IO) {
+        runCatching {
+            val decoded = context.contentResolver.openInputStream(uri)?.use { stream ->
+                BitmapFactory.decodeStream(stream)
+            } ?: return@runCatching false
+
+            if (!title.isNullOrBlank()) {
+                saveAlbumArt(context, title, artist, decoded)
+            } else {
+                saveArtistArtOnly(context, artist, decoded)
+            }
+            true
+        }.getOrDefault(false)
+    }
+
+    fun bindTrackArt(imageView: ImageView, title: String, artist: String) {
+        val cleanTitle = title.trim()
+        val cleanArtist = AppDatabase.sanitizeArtist(artist)
+        val trackKey = "track_${sha256Short("${cleanArtist.lowercase()}|${cleanTitle.lowercase()}")}"
+        val artistKey = "artist_${sha256Short(cleanArtist.lowercase())}"
+        bindKeys(imageView, listOf(trackKey, artistKey))
+    }
+
+    fun bindArtistArt(imageView: ImageView, artist: String) {
+        val cleanArtist = AppDatabase.sanitizeArtist(artist)
+        val artistKey = "artist_${sha256Short(cleanArtist.lowercase())}"
+        bindKeys(imageView, listOf(artistKey))
+    }
+
+    private fun bindKeys(imageView: ImageView, keys: List<String>) {
+        val primaryTag = keys.first()
+        imageView.tag = primaryTag
+
+        for (key in keys) {
+            val cached = memoryCache.get(key)
+            if (cached != null && !cached.isRecycled) {
+                imageView.scaleType = ImageView.ScaleType.CENTER_CROP
+                imageView.setImageBitmap(cached)
+                return
+            }
+        }
+
+        imageView.scaleType = ImageView.ScaleType.CENTER_INSIDE
+        imageView.setImageResource(android.R.drawable.ic_media_play)
+        val appContext = imageView.context.applicationContext
+
+        ioScope.launch {
+            var loaded: Bitmap? = null
+            for (key in keys) {
+                val file = File(File(appContext.filesDir, "album_art"), "$key.jpg")
+                if (file.exists()) {
+                    val bmp = BitmapFactory.decodeFile(file.absolutePath)
+                    if (bmp != null) {
+                        memoryCache.put(key, bmp)
+                        loaded = bmp
+                        break
+                    }
+                }
+            }
+            if (loaded != null) {
+                withContext(Dispatchers.Main) {
+                    if (imageView.tag == primaryTag) {
+                        imageView.scaleType = ImageView.ScaleType.CENTER_CROP
+                        imageView.setImageBitmap(loaded)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun scaleDownBitmap(source: Bitmap, maxDimension: Int): Bitmap {
+        val width = source.width
+        val height = source.height
+        if (width <= maxDimension && height <= maxDimension) {
+            return source
+        }
+        val ratio = width.toFloat() / height.toFloat()
+        val targetW: Int
+        val targetH: Int
+        if (width >= height) {
+            targetW = maxDimension
+            targetH = (maxDimension / ratio).toInt().coerceAtLeast(1)
+        } else {
+            targetH = maxDimension
+            targetW = (maxDimension * ratio).toInt().coerceAtLeast(1)
+        }
+        return Bitmap.createScaledBitmap(source, targetW, targetH, true)
+    }
+
+    private fun writeJpeg(bitmap: Bitmap, file: File) {
+        FileOutputStream(file).use { out ->
+            bitmap.compress(Bitmap.CompressFormat.JPEG, 88, out)
+        }
+    }
+
+    private fun sha256Short(input: String): String {
+        val digest = MessageDigest.getInstance("SHA-256").digest(input.toByteArray(Charsets.UTF_8))
+        return digest.take(8).joinToString("") { "%02x".format(it) }
+    }
+}

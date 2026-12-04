@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">AIMP Wrapped</string>
+    <string name="listener_service_name">AIMP Wrapped - Suivi d\'écoute</string>
+    <string name="app_subtitle">Vos statistiques d\'écoute locales et illimitées</string>
+
+    <string name="permission_banner_title">Accès aux notifications requis</string>
+    <string name="permission_banner_desc">Activez l\'accès aux notifications pour détecter les morceaux lus sur AIMP.</string>
+    <string name="permission_banner_action">Activer l\'accès</string>
+
+    <string name="btn_export_json">Exporter</string>
+    <string name="btn_import_json">Importer</string>
+    <string name="btn_wrapped_periods">Bilans</string>
+
+    <string name="stat_total_plays_label">Écoutes totales</string>
+    <string name="stat_unique_tracks_label">Titres uniques</string>
+    <string name="stat_top_artists_title">Top 3 Artistes</string>
+    <string name="stat_top_artists_empty">Écoutez un titre sur AIMP pendant 30 s pour démarrer votre classement.</string>
+
+    <string name="search_hint">Rechercher un titre ou un artiste…</string>
+    <string name="tab_tracks">Titres</string>
+    <string name="tab_artists">Artistes</string>
+    <string name="empty_list_message">Aucune écoute enregistrée pour le moment.</string>
+    <string name="empty_search_message">Aucun résultat ne correspond à votre recherche.</string>
+</resources>

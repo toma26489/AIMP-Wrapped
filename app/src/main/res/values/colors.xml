@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="bg_primary">#080A0F</color>
+    <color name="bg_surface">#121622</color>
+    <color name="bg_surface_elevated">#192032</color>
+    <color name="stroke_subtle">#252E44</color>
+
+    <color name="wrapped_green">#1ED760</color>
+    <color name="wrapped_purple">#9D6BFF</color>
+    <color name="wrapped_gold">#FFD166</color>
+    <color name="wrapped_silver">#CBD5E1</color>
+    <color name="wrapped_bronze">#E09F67</color>
+    <color name="wrapped_magenta">#FF5CA8</color>
+
+    <color name="text_primary">#F8FAFC</color>
+    <color name="text_secondary">#94A3B8</color>
+    <color name="text_muted">#64748B</color>
+
+    <color name="bg_banner_warning">#2A1D0E</color>
+    <color name="stroke_warning">#F59E0B</color>
+    <color name="text_warning">#FDE68A</color>
+</resources>
