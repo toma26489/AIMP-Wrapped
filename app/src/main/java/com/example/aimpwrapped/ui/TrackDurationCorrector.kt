@@ -7,12 +7,16 @@ import android.provider.MediaStore
 import com.example.aimpwrapped.data.AppDatabase
 import com.example.aimpwrapped.data.TrackDao
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.abs
 
 object TrackDurationCorrector {
 
     private const val PREFS_DURATIONS = "aimp_known_track_durations_ms"
+    private val lookupScope = kotlinx.coroutines.CoroutineScope(
+        kotlinx.coroutines.SupervisorJob() + Dispatchers.IO
+    )
 
     private fun buildKey(title: String, artist: String): String {
         val normArtist = AppDatabase.sanitizeArtist(artist).lowercase().trim()
@@ -44,10 +48,11 @@ object TrackDurationCorrector {
         val cached = prefs.getLong(key, 0L)
         if (cached > 5_000L) return cached
 
-        val found = queryMediaStoreDuration(appCtx, title, artist)
-        if (found > 5_000L) {
-            prefs.edit().putLong(key, found).apply()
-            return found
+        lookupScope.launch {
+            val found = queryMediaStoreDuration(appCtx, title, artist)
+            if (found > 5_000L) {
+                prefs.edit().putLong(key, found).apply()
+            }
         }
         return 0L
     }

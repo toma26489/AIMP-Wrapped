@@ -109,7 +109,7 @@ if (!hasAudioPermission(context)) return null
                     val albumId = cursor.getLong(albumCol)
                     val path = if (dataCol >= 0) cursor.getString(dataCol) else null
 
-                    val matchesArtist = cleanArtist.equals("Artiste inconnu", ignoreCase = true) ||
+                    val matchesArtist = cleanArtist.equals("Unknown Artist", ignoreCase = true) ||
                         rowArtist.contains(cleanArtist, ignoreCase = true) ||
                         cleanArtist.contains(rowArtist, ignoreCase = true)
 

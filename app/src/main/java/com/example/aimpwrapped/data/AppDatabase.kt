@@ -517,7 +517,7 @@ class AppDatabase private constructor(context: Context) :
             synchronized(dbLock) {
                 val list = ArrayList<PlayLogEntry>()
                 readableDatabase.rawQuery(
-                    "SELECT id, title, artist, durationMs, playedAt, isPlay FROM play_history ORDER BY playedAt ASC",
+                    "SELECT id, title, artist, durationMs, playedAt, isPlay, latitude, longitude, placeName FROM play_history ORDER BY playedAt ASC",
                     null
                 ).use { cursor ->
                     while (cursor.moveToNext()) {
@@ -528,7 +528,10 @@ class AppDatabase private constructor(context: Context) :
                                 artist = cursor.getString(2),
                                 durationMs = cursor.getLong(3),
                                 playedAt = cursor.getLong(4),
-                                isPlay = cursor.getInt(5)
+                                isPlay = cursor.getInt(5),
+                                latitude = if (cursor.isNull(6)) null else cursor.getDouble(6),
+                                longitude = if (cursor.isNull(7)) null else cursor.getDouble(7),
+                                placeName = if (cursor.isNull(8)) null else cursor.getString(8)
                             )
                         )
                     }
@@ -604,6 +607,13 @@ class AppDatabase private constructor(context: Context) :
                                 put("durationMs", safeDuration)
                                 put("playedAt", entry.playedAt)
                                 put("isPlay", safeIsPlay)
+                                if (entry.latitude != null && entry.longitude != null) {
+                                    put("latitude", entry.latitude)
+                                    put("longitude", entry.longitude)
+                                }
+                                if (!entry.placeName.isNullOrBlank()) {
+                                    put("placeName", entry.placeName.trim())
+                                }
                             }
                             db.insert("play_history", null, values)
                             importedCount++

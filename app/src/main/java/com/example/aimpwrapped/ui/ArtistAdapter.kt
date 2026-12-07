@@ -1,11 +1,12 @@
 package com.example.aimpwrapped.ui
 
 import android.view.LayoutInflater
+import android.view.View
 import android.view.ViewGroup
-import android.view.animation.DecelerateInterpolator
 import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.ListAdapter
 import androidx.recyclerview.widget.RecyclerView
+import com.example.aimpwrapped.AppLocale
 import com.example.aimpwrapped.data.ArtistStat
 import com.example.aimpwrapped.databinding.ItemArtistBinding
 
@@ -17,9 +18,19 @@ class ArtistAdapter(
         set(value) {
             if (field != value) {
                 field = value
-                notifyDataSetChanged()
+                notifyItemRangeChanged(0, itemCount)
             }
         }
+
+    override fun onCurrentListChanged(
+        previousList: MutableList<ArtistStat>,
+        currentList: MutableList<ArtistStat>
+    ) {
+        super.onCurrentListChanged(previousList, currentList)
+        if (currentList.isNotEmpty()) {
+            notifyItemRangeChanged(0, currentList.size)
+        }
+    }
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): ArtistViewHolder {
         val binding = ItemArtistBinding.inflate(LayoutInflater.from(parent.context), parent, false)
@@ -27,16 +38,12 @@ class ArtistAdapter(
     }
 
     override fun onBindViewHolder(holder: ArtistViewHolder, position: Int) {
-        holder.bind(getItem(position), position + 1, sortByDuration)
-        holder.itemView.alpha = 0f
-        holder.itemView.translationY = 24f
-        holder.itemView.animate()
-            .alpha(1f)
-            .translationY(0f)
-            .setDuration(260L)
-            .setStartDelay((position.coerceAtMost(8) * 25L))
-            .setInterpolator(DecelerateInterpolator())
-            .start()
+        holder.itemView.animate().cancel()
+        holder.itemView.alpha = 1f
+        holder.itemView.translationY = 0f
+        holder.itemView.visibility = View.VISIBLE
+        val actualPos = holder.bindingAdapterPosition.takeIf { it != RecyclerView.NO_POSITION } ?: position
+        holder.bind(getItem(actualPos), actualPos + 1, sortByDuration)
     }
 
     class ArtistViewHolder(
@@ -46,7 +53,7 @@ class ArtistAdapter(
 
         fun bind(item: ArtistStat, rank: Int, sortByDuration: Boolean) {
             binding.tvArtistRank.text = "#$rank"
-            binding.tvArtistName.text = item.artist
+            binding.tvArtistName.text = AppLocale.displayArtist(item.artist)
             AlbumArtStorage.bindArtistArt(binding.ivArtistArt, item.artist)
 
             binding.root.setOnLongClickListener {
@@ -54,9 +61,22 @@ class ArtistAdapter(
                 true
             }
 
-            val trackLabel = if (com.example.aimpwrapped.AppLocale.isRussian()) "${item.trackCount} ${com.example.aimpwrapped.AppLocale.pluralRu(item.trackCount, "трек", "трека", "треков")} ›" else if (item.trackCount <= 1) com.example.aimpwrapped.AppLocale.tr("${item.trackCount} track ›", "${item.trackCount} titre ›") else com.example.aimpwrapped.AppLocale.tr("${item.trackCount} tracks ›", "${item.trackCount} titres ›")
+            val trackLabel = if (AppLocale.isRussian()) {
+                "${item.trackCount} ${AppLocale.pluralRu(item.trackCount, "трек", "трека", "треков")} ›"
+            } else if (item.trackCount <= 1) {
+                AppLocale.tr("${item.trackCount} track ›", "${item.trackCount} titre ›")
+            } else {
+                AppLocale.tr("${item.trackCount} tracks ›", "${item.trackCount} titres ›")
+            }
+
             val durationStr = WrappedPeriodCalculator.formatDuration(item.totalDurationMs)
-            val playsStr = if (com.example.aimpwrapped.AppLocale.isRussian()) "${item.totalPlays} ${com.example.aimpwrapped.AppLocale.pluralRu(item.totalPlays, "прослушивание", "прослушивания", "прослушиваний")}" else if (item.totalPlays <= 1) com.example.aimpwrapped.AppLocale.tr("${item.totalPlays} play", "${item.totalPlays} écoute") else com.example.aimpwrapped.AppLocale.tr("${item.totalPlays} plays", "${item.totalPlays} écoutes")
+            val playsStr = if (AppLocale.isRussian()) {
+                "${item.totalPlays} ${AppLocale.pluralRu(item.totalPlays, "прослушивание", "прослушивания", "прослушиваний")}"
+            } else if (item.totalPlays <= 1) {
+                AppLocale.tr("${item.totalPlays} play", "${item.totalPlays} écoute")
+            } else {
+                AppLocale.tr("${item.totalPlays} plays", "${item.totalPlays} écoutes")
+            }
 
             if (sortByDuration) {
                 binding.tvArtistTotalPlays.text = durationStr

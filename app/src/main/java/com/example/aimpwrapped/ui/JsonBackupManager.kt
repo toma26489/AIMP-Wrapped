@@ -13,7 +13,7 @@ data class ParsedBackup(
 
 object JsonBackupManager {
 
-    private const val FORMAT_VERSION = 3
+    private const val FORMAT_VERSION = 4
     private const val MIN_VALID_TIMESTAMP_MS = 946_684_800_000L // 2000-01-01T00:00:00Z
 
     fun serialize(tracks: List<TrackEntity>, history: List<PlayLogEntry>): String {
@@ -45,6 +45,13 @@ object JsonBackupManager {
                 put("durationMs", entry.durationMs)
                 put("playedAt", entry.playedAt)
                 put("isPlay", entry.isPlay)
+                if (entry.latitude != null && entry.longitude != null) {
+                    put("latitude", entry.latitude)
+                    put("longitude", entry.longitude)
+                }
+                if (!entry.placeName.isNullOrBlank()) {
+                    put("placeName", entry.placeName)
+                }
             }
             historyArray.put(obj)
         }
@@ -100,13 +107,19 @@ object JsonBackupManager {
                 val rawPlayedAt = obj.optLong("playedAt", now)
                 val playedAt = sanitizeTimestamp(rawPlayedAt, now)
                 val isPlay = if (obj.optInt("isPlay", 1) == 0) 0 else 1
+                val lat = if (obj.has("latitude") && !obj.isNull("latitude")) obj.optDouble("latitude") else null
+                val lon = if (obj.has("longitude") && !obj.isNull("longitude")) obj.optDouble("longitude") else null
+                val placeName = obj.optString("placeName", "").trim().ifEmpty { null }
                 history.add(
                     PlayLogEntry(
                         title = title,
                         artist = artist,
                         durationMs = durationMs,
                         playedAt = playedAt,
-                        isPlay = isPlay
+                        isPlay = isPlay,
+                        latitude = lat?.takeIf { !it.isNaN() },
+                        longitude = lon?.takeIf { !it.isNaN() },
+                        placeName = placeName
                     )
                 )
             }

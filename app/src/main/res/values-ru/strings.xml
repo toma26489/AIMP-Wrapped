@@ -1,0 +1,138 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">AIMP Wrapped</string>
+    <string name="listener_service_name">Детектор прослушивания AIMP</string>
+    <string name="header_subtitle_overview">Обзор</string>
+    <string name="cd_open_settings">Настройки и резервные копии</string>
+    <string name="notif_banner_text">Включите доступ к уведомлениям для отслеживания AIMP.</string>
+    <string name="btn_enable">Включить</string>
+
+    <string name="hero_badge_default">ТРЕК #1</string>
+    <string name="cd_hero_track_art">Обложка трека №1</string>
+    <string name="placeholder_track_1">Трек #1</string>
+    <string name="placeholder_artist">Исполнитель</string>
+    <string name="placeholder_hero_stats">0 прослушиваний • 0 мин</string>
+    <string name="btn_play">▶ Слушать</string>
+
+    <string name="kpi_plays">Прослушивания</string>
+    <string name="kpi_unique_tracks">Уникальные треки</string>
+    <string name="kpi_real_playback_time">Фактическое время прослушивания</string>
+    <string name="unit_minutes_toggle">Минуты ⇄</string>
+    <string name="placeholder_since_plays">0 прослушиваний за период</string>
+    <string name="placeholder_since_date">С …</string>
+
+    <string name="card_habits_title">Привычки прослушивания</string>
+    <string name="card_habits_charts">Графики ›</string>
+    <string name="habit_chronotype_waiting">Профиль по времени: ожидание прослушиваний</string>
+    <string name="habit_favorite_day_empty">Любимый день: —</string>
+
+    <string name="top_3_artists">Топ-3 исполнителей</string>
+    <string name="top_artists_empty">Включите музыку в AIMP, чтобы увидеть любимых исполнителей.</string>
+    <string name="cd_artist_art">Обложка исполнителя</string>
+
+    <string name="recent_history_title">Недавняя история</string>
+    <string name="recent_history_empty">Недавних прослушиваний пока нет.</string>
+
+    <string name="cd_search">Поиск</string>
+    <string name="search_hint">Поиск трека или исполнителя…</string>
+    <string name="tab_tracks">Треки</string>
+    <string name="tab_artists">Исполнители</string>
+    <string name="sort_plays">⇅ Прослушивания</string>
+    <string name="btn_since_date_default">📅 С …</string>
+    <string name="btn_all">Всё</string>
+    <string name="rankings_empty">Прослушиваний пока не записано.</string>
+
+    <string name="chip_seasons">Сезоны</string>
+    <string name="chip_months">Месяцы</string>
+    <string name="chip_years">Годы</string>
+    <string name="wrapped_empty">Нет итогов для этой категории.</string>
+
+    <string name="cd_now_playing_art">Обложка текущего трека</string>
+    <string name="nav_home">Главная</string>
+    <string name="nav_rankings">Рейтинги</string>
+    <string name="nav_wrapped">Wrapped</string>
+
+    <!-- Settings -->
+    <string name="settings_eyebrow">ДАННЫЕ И НАСТРОЙКИ</string>
+    <string name="settings_title">Резервные копии и опции</string>
+    <string name="settings_language_title">Язык</string>
+    <string name="settings_language_sub">Английский, французский или русский</string>
+    <string name="lang_english">English</string>
+    <string name="lang_french">Français</string>
+    <string name="lang_russian">Русский</string>
+    <string name="settings_unit_title">Единица времени</string>
+    <string name="settings_unit_sub">Минуты по умолчанию или часы</string>
+    <string name="unit_minutes">Минуты</string>
+    <string name="unit_hours">Часы</string>
+    <string name="settings_top_size_title">Размер рейтингов</string>
+    <string name="settings_top_size_sub">Главная и итоги Wrapped</string>
+    <string name="settings_auto_backup_title">Еженедельное автосохранение</string>
+    <string name="checking">Проверка…</string>
+    <string name="btn_backup_now">Сохранить сейчас</string>
+    <string name="settings_manual_backup_title">Ручное резервное копирование (JSON)</string>
+    <string name="btn_export_json">Экспорт JSON</string>
+    <string name="btn_import_json">Импорт JSON</string>
+    <string name="btn_rescan_art">Пересканировать локальные обложки</string>
+    <string name="btn_notif_settings">Настройки доступа к уведомлениям</string>
+
+    <!-- Detail dialog -->
+    <string name="cd_cover">Обложка</string>
+    <string name="badge_artist_detail">ПРОФИЛЬ ИСПОЛНИТЕЛЯ</string>
+    <string name="placeholder_name">Название</string>
+    <string name="placeholder_subtitle">Подзаголовок</string>
+    <string name="placeholder_period">📅 Период</string>
+    <string name="btn_play_top1">▶ Слушать #1</string>
+    <string name="btn_cover">Обложка</string>
+    <string name="detail_total_time">Общее время</string>
+    <string name="detail_total_plays">Всего прослушиваний</string>
+    <string name="detail_first_listen">Первое прослушивание</string>
+    <string name="detail_best_day">Рекорд за 1 день</string>
+    <string name="detail_ranked_tracks">ТРЕКИ В РЕЙТИНГЕ</string>
+    <string name="btn_close">Закрыть</string>
+
+    <!-- Habits dialog -->
+    <string name="habits_eyebrow">ПРОФИЛЬ И ПРИВЫЧКИ</string>
+    <string name="habits_title">Ваша музыкальная ДНК</string>
+    <string name="habits_time_of_day">Распределение по времени суток</string>
+    <string name="slot_morning">Утро (06:00 – 12:00)</string>
+    <string name="slot_afternoon">День (12:00 – 18:00)</string>
+    <string name="slot_evening">Вечер (18:00 – 23:00)</string>
+    <string name="slot_night">Ночь (23:00 – 06:00)</string>
+    <string name="habits_day_of_week">Активность по дням недели</string>
+    <string name="day_mon">Пн</string>
+    <string name="day_tue">Вт</string>
+    <string name="day_wed">Ср</string>
+    <string name="day_thu">Чт</string>
+    <string name="day_fri">Пт</string>
+    <string name="day_sat">Сб</string>
+    <string name="day_sun">Вс</string>
+    <string name="habits_best_day_header">РЕКОРД ПРОСЛУШИВАНИЯ ЗА 1 ДЕНЬ</string>
+
+    <!-- Story dialog -->
+    <string name="story_badge_wrapped">ИТОГИ WRAPPED</string>
+    <string name="story_kpi_time">ВРЕМЯ</string>
+    <string name="story_kpi_plays">ПРОСЛУШИВАНИЯ</string>
+    <string name="story_kpi_tracks">ТРЕКИ</string>
+    <string name="story_empty">За этот период прослушиваний не записано.</string>
+    <string name="story_top_track_label">ТРЕК #1 ЗА ПЕРИОД</string>
+    <string name="top_artists">Топ исполнителей</string>
+    <string name="top_tracks">Топ треков</string>
+    <string name="btn_share">Поделиться</string>
+
+    <!-- Wrapped item -->
+    <string name="period_badge_season">СЕЗОН</string>
+    <string name="period_status_completed">Завершён</string>
+    <string name="period_view_summary">Смотреть итоги ›</string>
+    <string name="period_top_artist">Исполнитель #1</string>
+    <string name="period_top_track">Трек #1</string>
+    <string name="settings_battery_title">Защита от сна в фоне</string>
+    <string name="btn_battery_unrestrict">Отключить ограничения</string>
+    <string name="btn_battery_settings">Настройки батареи</string>
+    <string name="nav_map">Карта</string>
+    <string name="map_memories_title">Музыкальные воспоминания</string>
+    <string name="map_memories_subtitle">Оживите ваши прослушивания на Карте!</string>
+    <string name="map_perm_banner">Включите геолокацию, чтобы отмечать места прослушивания.</string>
+    <string name="map_filter_all">Все треки</string>
+    <string name="settings_map_title">Музыкальная карта (GPS)</string>
+    <string name="btn_map_background_perm">Разрешить всегда (в фоне)</string>
+</resources>

@@ -81,14 +81,15 @@ object StatsDetailAndTrendsHelper {
                 }
             }
 
-            val periodEntities = byTitle.mapNotNull { (tKey, acc) ->
-                val base = templateByTitle[tKey] ?: matchingTracks.firstOrNull()
-                base?.copy(
+            val periodEntities = byTitle.map { (tKey, acc) ->
+                val base = templateByTitle[tKey]
+                TrackEntity(
+                    id = base?.id ?: 0L,
                     title = acc.displayTitle,
                     artist = artistName,
                     playCount = acc.plays,
-                    totalDurationMs = acc.durationMs,
-                    lastPlayedAt = acc.lastTs
+                    lastPlayedAt = acc.lastTs,
+                    totalDurationMs = acc.durationMs
                 )
             }
 

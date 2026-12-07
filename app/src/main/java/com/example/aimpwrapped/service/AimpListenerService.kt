@@ -75,16 +75,18 @@ class AimpListenerService : NotificationListenerService() {
             onRecordCompletedPlay = { title, artist, durationMs ->
                 val now = System.currentTimeMillis()
                 dbScope.launch {
-                    val loc = LocationCaptureHelper.captureCurrentLocation(applicationContext)
-                    trackDao.recordCompletedPlayWithLocation(
-                        title = title,
-                        artist = artist,
-                        durationMs = durationMs,
-                        timestamp = now,
-                        latitude = loc?.latitude,
-                        longitude = loc?.longitude,
-                        placeName = loc?.placeName
-                    )
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                        val loc = LocationCaptureHelper.captureCurrentLocation(applicationContext)
+                        trackDao.recordCompletedPlayWithLocation(
+                            title = title,
+                            artist = artist,
+                            durationMs = durationMs,
+                            timestamp = now,
+                            latitude = loc?.latitude,
+                            longitude = loc?.longitude,
+                            placeName = loc?.placeName
+                        )
+                    }
                 }
             },
             resolveTrackDurationMs = { title, artist ->

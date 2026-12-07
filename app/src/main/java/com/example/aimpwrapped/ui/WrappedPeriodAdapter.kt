@@ -100,7 +100,7 @@ class WrappedPeriodAdapter(
                     summary.topArtists.firstOrNull()
                 }
                 if (topArtist != null) {
-                    binding.tvWrappedTopArtist.text = topArtist.artist
+                    binding.tvWrappedTopArtist.text = com.example.aimpwrapped.AppLocale.displayArtist(topArtist.artist)
                     AlbumArtStorage.bindArtistArt(binding.ivWrappedTopArtistArt, topArtist.artist)
                 } else {
                     binding.tvWrappedTopArtist.text = "—"

@@ -190,6 +190,8 @@ class MainActivity : AppCompatActivity() {
     private val allWrappedItemsFlow = MutableStateFlow<List<WrappedPeriodItem>>(emptyList())
 
     private var latestHabits: ListeningHabits? = null
+    private var selectedDailyStatsDayStartMs: Long = 0L
+    private var latestDailySummary: com.example.aimpwrapped.data.PeriodWrappedSummary? = null
 
     private val requestAudioPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -250,6 +252,7 @@ class MainActivity : AppCompatActivity() {
         lifecycleScope.launch(Dispatchers.IO) { purgeZeroByteArtFiles() }
         applyEdgeToEdgeInsets()
         initSinceDate()
+        initDailyListeningCard()
         setupUiControls()
         switchMainSection(SECTION_HOME)
         runHomeEntranceAnimation()
@@ -427,6 +430,7 @@ class MainActivity : AppCompatActivity() {
             reloadMapMemories(autoCenter = false)
         }
         updatePermissionBanner()
+        refreshDailyListeningCard()
         refreshHabitsCard()
         refreshWrappedArchive()
 
@@ -449,6 +453,29 @@ class MainActivity : AppCompatActivity() {
         super.onPause()
         TopTrackAudioPlayer.pause()
         binding.osmMapView.onPause()
+    }
+
+    private fun stabilizeRecyclerViews(view: android.view.View) {
+        if (view is androidx.recyclerview.widget.RecyclerView) {
+            view.itemAnimator = null
+            view.addOnChildAttachStateChangeListener(object : androidx.recyclerview.widget.RecyclerView.OnChildAttachStateChangeListener {
+                override fun onChildViewAttachedToWindow(child: android.view.View) {
+                    child.animate().cancel()
+                    child.alpha = 1f
+                    child.visibility = android.view.View.VISIBLE
+                    child.translationX = 0f
+                    child.translationY = 0f
+                    child.scaleX = 1f
+                    child.scaleY = 1f
+                }
+
+                override fun onChildViewDetachedFromWindow(child: android.view.View) {}
+            })
+        } else if (view is android.view.ViewGroup) {
+            for (i in 0 until view.childCount) {
+                stabilizeRecyclerViews(view.getChildAt(i))
+            }
+        }
     }
 
     override fun onDestroy() {
@@ -488,6 +515,7 @@ class MainActivity : AppCompatActivity() {
         val byDuration = sortModeFlow.value == SORT_DURATION
         renderHeroTopTrack(currentHeroTopTrack, byDuration)
         renderTopArtists(latestSortedArtists, byDuration)
+        refreshDailyListeningCard()
         refreshHabitsCard()
         trackAdapter.notifyDataSetChanged()
         artistAdapter.notifyDataSetChanged()
@@ -1329,6 +1357,168 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun normalizeDayStart(timeMs: Long): Long {
+        return java.util.Calendar.getInstance().apply {
+            timeInMillis = timeMs
+            set(java.util.Calendar.HOUR_OF_DAY, 0)
+            set(java.util.Calendar.MINUTE, 0)
+            set(java.util.Calendar.SECOND, 0)
+            set(java.util.Calendar.MILLISECOND, 0)
+        }.timeInMillis
+    }
+
+    private fun nextDayStartMs(dayStartMs: Long): Long {
+        return java.util.Calendar.getInstance().apply {
+            timeInMillis = dayStartMs
+            add(java.util.Calendar.DAY_OF_MONTH, 1)
+        }.timeInMillis
+    }
+
+    private fun initDailyListeningCard() {
+        selectedDailyStatsDayStartMs = normalizeDayStart(System.currentTimeMillis())
+        binding.btnPrevDay.setOnClickListener { shiftSelectedDay(-1) }
+        binding.btnNextDay.setOnClickListener { shiftSelectedDay(1) }
+        binding.btnPickDayDate.setOnClickListener { openDailyDatePicker() }
+        binding.btnToggleHomeMoreDetails.text = AppLocale.tr(
+            "Show habits & recent history ▾",
+            "Afficher les habitudes et l'historique ▾",
+            "Показать привычки и историю ▾"
+        )
+        binding.btnToggleHomeMoreDetails.setOnClickListener {
+            val expanded = !binding.layoutHomeMoreDetails.isVisible
+            binding.layoutHomeMoreDetails.isVisible = expanded
+            binding.btnToggleHomeMoreDetails.text = if (expanded) {
+                AppLocale.tr(
+                    "Hide habits & recent history ▴",
+                    "Masquer les habitudes et l'historique ▴",
+                    "Скрыть привычки и историю ▴"
+                )
+            } else {
+                AppLocale.tr(
+                    "Show habits & recent history ▾",
+                    "Afficher les habitudes et l'historique ▾",
+                    "Показать привычки и историю ▾"
+                )
+            }
+        }
+        binding.cardDailyListening.setOnClickListener {
+            val summary = latestDailySummary
+            if (summary != null && summary.totalPlays > 0) {
+                showWrappedSummaryDialog(summary, isAutomatic = false, onDismiss = null)
+            } else {
+                Toast.makeText(
+                    this,
+                    AppLocale.tr("No plays recorded on this day.", "Aucune écoute enregistrée ce jour-là.", "За этот день прослушиваний не найдено."),
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
+        refreshDailyListeningCard()
+    }
+
+    private fun shiftSelectedDay(deltaDays: Int) {
+        val todayStart = normalizeDayStart(System.currentTimeMillis())
+        val base = if (selectedDailyStatsDayStartMs > 0L) selectedDailyStatsDayStartMs else todayStart
+        val cal = java.util.Calendar.getInstance().apply {
+            timeInMillis = base
+            add(java.util.Calendar.DAY_OF_MONTH, deltaDays)
+        }
+        val candidate = normalizeDayStart(cal.timeInMillis)
+        selectedDailyStatsDayStartMs = if (candidate > todayStart) todayStart else candidate
+        refreshDailyListeningCard()
+    }
+
+    private fun openDailyDatePicker() {
+        val todayStart = normalizeDayStart(System.currentTimeMillis())
+        val current = if (selectedDailyStatsDayStartMs > 0L) selectedDailyStatsDayStartMs else todayStart
+        val cal = java.util.Calendar.getInstance().apply { timeInMillis = current }
+        val dialog = android.app.DatePickerDialog(
+            this,
+            { _, year, month, dayOfMonth ->
+                val picked = java.util.Calendar.getInstance().apply {
+                    set(year, month, dayOfMonth, 0, 0, 0)
+                    set(java.util.Calendar.MILLISECOND, 0)
+                }.timeInMillis
+                selectedDailyStatsDayStartMs = if (picked > todayStart) todayStart else picked
+                refreshDailyListeningCard()
+            },
+            cal.get(java.util.Calendar.YEAR),
+            cal.get(java.util.Calendar.MONTH),
+            cal.get(java.util.Calendar.DAY_OF_MONTH)
+        )
+        dialog.datePicker.maxDate = System.currentTimeMillis()
+        dialog.show()
+    }
+
+    private fun refreshDailyListeningCard() {
+        val todayStart = normalizeDayStart(System.currentTimeMillis())
+        if (selectedDailyStatsDayStartMs <= 0L) {
+            selectedDailyStatsDayStartMs = todayStart
+        }
+        val dayStart = selectedDailyStatsDayStartMs
+        val dayEnd = nextDayStartMs(dayStart)
+        val yesterdayStart = java.util.Calendar.getInstance().apply {
+            timeInMillis = todayStart
+            add(java.util.Calendar.DAY_OF_MONTH, -1)
+        }.timeInMillis
+
+        val isToday = dayStart == todayStart
+        val isYesterday = dayStart == yesterdayStart
+        val dateFormatted = SimpleDateFormat(
+            AppLocale.tr("MMM d, yyyy", "dd/MM/yyyy", "dd.MM.yyyy"),
+            AppLocale.locale()
+        ).format(Date(dayStart))
+
+        binding.tvDailyListeningTitle.text = when {
+            isToday -> AppLocale.tr("Today's listening", "Écoute du jour", "Прослушано сегодня")
+            isYesterday -> AppLocale.tr("Yesterday's listening", "Écoute d'hier", "Прослушано вчера")
+            else -> AppLocale.tr("Daily listening", "Écoute du jour", "За день")
+        }
+
+        binding.btnPickDayDate.text = when {
+            isToday -> AppLocale.tr("Today 📅", "Aujourd'hui 📅", "Сегодня 📅")
+            isYesterday -> AppLocale.tr("Yesterday 📅", "Hier 📅", "Вчера 📅")
+            else -> "$dateFormatted 📅"
+        }
+
+        binding.btnNextDay.isEnabled = !isToday
+        binding.btnNextDay.alpha = if (isToday) 0.35f else 1.0f
+
+        lifecycleScope.launch {
+            val summary = withContext(Dispatchers.IO) {
+                trackDao.getSummaryForRange(
+                    periodKey = "DAY_$dayStart",
+                    periodLabel = dateFormatted,
+                    startMs = dayStart,
+                    endMs = dayEnd
+                )
+            }
+            if (selectedDailyStatsDayStartMs != dayStart) return@launch
+            latestDailySummary = summary
+            binding.tvDailyDuration.text = WrappedPeriodCalculator.formatDuration(summary.totalDurationMs)
+
+            if (summary.totalPlays <= 0 && summary.totalDurationMs <= 0L) {
+                binding.tvDailyPlaysAndTop.text = AppLocale.tr(
+                    "No music played on this date",
+                    "Aucune musique écoutée à cette date",
+                    "В этот день музыка не включалась"
+                )
+            } else {
+                val playsText = formatPlays(summary.totalPlays)
+                val topTrack = summary.topTracks.firstOrNull()
+                binding.tvDailyPlaysAndTop.text = if (topTrack != null) {
+                    AppLocale.tr(
+                        "$playsText • Top: ${topTrack.title}",
+                        "$playsText • Top : ${topTrack.title}",
+                        "$playsText • Топ: ${topTrack.title}"
+                    )
+                } else {
+                    playsText
+                }
+            }
+        }
+    }
+
     private fun refreshHabitsCard() {
         lifecycleScope.launch {
             val habits = trackDao.getListeningHabits()
@@ -1751,6 +1941,7 @@ class MainActivity : AppCompatActivity() {
                             latestSinceDurationMs = stats.totalDurationMs
                             binding.tvSinceDuration.text = WrappedPeriodCalculator.formatDuration(stats.totalDurationMs)
                             binding.tvSincePlaysCount.text = AppLocale.tr("${formatPlays(stats.playCount)} in period", "${formatPlays(stats.playCount)} sur la période", "${formatPlays(stats.playCount)} за период")
+                            refreshDailyListeningCard()
                         }
                 }
 
@@ -1862,8 +2053,10 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
 
+                stabilizeRecyclerViews(binding.root)
                 launch {
                     AlbumArtStorage.artUpdatedFlow.collect {
+                        delay(150L)
                         trackAdapter.notifyDataSetChanged()
                         artistAdapter.notifyDataSetChanged()
                         wrappedAdapter.notifyDataSetChanged()
@@ -2538,6 +2731,7 @@ class MainActivity : AppCompatActivity() {
                 override fun longPressHelper(p: GeoPoint?): Boolean = false
             })
 
+            binding.osmMapView.overlays.filterIsInstance<Marker>().forEach { it.onDetach(binding.osmMapView) }
             binding.osmMapView.overlays.clear()
             binding.osmMapView.overlays.add(tapCloseOverlay)
             binding.osmMapView.overlays.addAll(preparedMarkers)
