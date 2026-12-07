@@ -24,7 +24,7 @@
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:text="PROFIL &amp; HABITUDES"
+            android:text="@string/habits_eyebrow"
             android:textColor="@color/wrapped_magenta"
             android:textSize="11sp"
             android:textStyle="bold" />
@@ -33,7 +33,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="2dp"
-            android:text="Votre ADN musical"
+            android:text="@string/habits_title"
             android:textColor="@color/text_primary"
             android:textSize="24sp"
             android:textStyle="bold" />
@@ -70,7 +70,7 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginTop="20dp"
-            android:text="Répartition par moment de la journée"
+            android:text="@string/habits_time_of_day"
             android:textColor="@color/text_primary"
             android:textSize="15sp"
             android:textStyle="bold" />
@@ -91,7 +91,7 @@
                     android:layout_width="0dp"
                     android:layout_height="wrap_content"
                     android:layout_weight="1"
-                    android:text="Matin (06h – 12h)"
+                    android:text="@string/slot_morning"
                     android:textColor="@color/text_secondary"
                     android:textSize="12sp" />
 
@@ -132,7 +132,7 @@
                     android:layout_width="0dp"
                     android:layout_height="wrap_content"
                     android:layout_weight="1"
-                    android:text="Après-midi (12h – 18h)"
+                    android:text="@string/slot_afternoon"
                     android:textColor="@color/text_secondary"
                     android:textSize="12sp" />
 
@@ -173,7 +173,7 @@
                     android:layout_width="0dp"
                     android:layout_height="wrap_content"
                     android:layout_weight="1"
-                    android:text="Soirée (18h – 23h)"
+                    android:text="@string/slot_evening"
                     android:textColor="@color/text_secondary"
                     android:textSize="12sp" />
 
@@ -214,7 +214,7 @@
                     android:layout_width="0dp"
                     android:layout_height="wrap_content"
                     android:layout_weight="1"
-                    android:text="Nuit (23h – 06h)"
+                    android:text="@string/slot_night"
                     android:textColor="@color/text_secondary"
                     android:textSize="12sp" />
 
@@ -243,7 +243,7 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginTop="22dp"
-            android:text="Activité par jour de la semaine"
+            android:text="@string/habits_day_of_week"
             android:textColor="@color/text_primary"
             android:textSize="15sp"
             android:textStyle="bold" />
@@ -279,7 +279,7 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="6dp"
-                    android:text="Lun"
+                    android:text="@string/day_mon"
                     android:textColor="@color/text_secondary"
                     android:textSize="11sp" />
             </LinearLayout>
@@ -302,7 +302,7 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="6dp"
-                    android:text="Mar"
+                    android:text="@string/day_tue"
                     android:textColor="@color/text_secondary"
                     android:textSize="11sp" />
             </LinearLayout>
@@ -325,7 +325,7 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="6dp"
-                    android:text="Mer"
+                    android:text="@string/day_wed"
                     android:textColor="@color/text_secondary"
                     android:textSize="11sp" />
             </LinearLayout>
@@ -348,7 +348,7 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="6dp"
-                    android:text="Jeu"
+                    android:text="@string/day_thu"
                     android:textColor="@color/text_secondary"
                     android:textSize="11sp" />
             </LinearLayout>
@@ -371,7 +371,7 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="6dp"
-                    android:text="Ven"
+                    android:text="@string/day_fri"
                     android:textColor="@color/text_secondary"
                     android:textSize="11sp" />
             </LinearLayout>
@@ -394,7 +394,7 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="6dp"
-                    android:text="Sam"
+                    android:text="@string/day_sat"
                     android:textColor="@color/text_secondary"
                     android:textSize="11sp" />
             </LinearLayout>
@@ -417,7 +417,7 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="6dp"
-                    android:text="Dim"
+                    android:text="@string/day_sun"
                     android:textColor="@color/text_secondary"
                     android:textSize="11sp" />
             </LinearLayout>
@@ -434,7 +434,7 @@
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="RECORD D'ÉCOUTE EN 1 JOUR"
+                android:text="@string/habits_best_day_header"
                 android:textColor="@color/wrapped_gold"
                 android:textSize="11sp"
                 android:textStyle="bold" />
@@ -457,7 +457,7 @@
             android:layout_height="48dp"
             android:layout_marginTop="18dp"
             android:backgroundTint="@color/wrapped_green"
-            android:text="Fermer"
+            android:text="@string/btn_close"
             android:textColor="@color/bg_primary"
             android:textStyle="bold"
             app:cornerRadius="14dp" />

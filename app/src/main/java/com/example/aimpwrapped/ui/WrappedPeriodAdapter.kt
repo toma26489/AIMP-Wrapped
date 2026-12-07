@@ -74,10 +74,10 @@ class WrappedPeriodAdapter(
             binding.tvWrappedBadge.setTextColor(badgeColor)
 
             if (item.range.isOngoing) {
-                binding.tvWrappedStatus.text = "• En cours"
+                binding.tvWrappedStatus.text = com.example.aimpwrapped.AppLocale.tr("• Ongoing", "• En cours", "• В процессе")
                 binding.tvWrappedStatus.setTextColor(ContextCompat.getColor(ctx, R.color.wrapped_green))
             } else {
-                binding.tvWrappedStatus.text = "• Terminé"
+                binding.tvWrappedStatus.text = com.example.aimpwrapped.AppLocale.tr("• Completed", "• Terminé", "• Завершён")
                 binding.tvWrappedStatus.setTextColor(ContextCompat.getColor(ctx, R.color.text_muted))
             }
 
@@ -85,12 +85,12 @@ class WrappedPeriodAdapter(
 
             val summary = item.summary
             if (summary.totalPlays == 0) {
-                binding.tvWrappedStatsLine.text = "Aucune écoute sur cette période"
+                binding.tvWrappedStatsLine.text = com.example.aimpwrapped.AppLocale.tr("No plays during this period", "Aucune écoute sur cette période", "Нет прослушиваний за этот период")
                 binding.layoutWrappedHighlights.visibility = View.GONE
             } else {
                 val dur = WrappedPeriodCalculator.formatDuration(summary.totalDurationMs)
-                val plays = if (summary.totalPlays <= 1) "${summary.totalPlays} écoute" else "${summary.totalPlays} écoutes"
-                val tracks = if (summary.uniqueTracks <= 1) "${summary.uniqueTracks} titre" else "${summary.uniqueTracks} titres"
+                val plays = if (com.example.aimpwrapped.AppLocale.isRussian()) "${summary.totalPlays} ${com.example.aimpwrapped.AppLocale.pluralRu(summary.totalPlays, "прослушивание", "прослушивания", "прослушиваний")}" else if (summary.totalPlays <= 1) com.example.aimpwrapped.AppLocale.tr("${summary.totalPlays} play", "${summary.totalPlays} écoute") else com.example.aimpwrapped.AppLocale.tr("${summary.totalPlays} plays", "${summary.totalPlays} écoutes")
+                val tracks = if (com.example.aimpwrapped.AppLocale.isRussian()) "${summary.uniqueTracks} ${com.example.aimpwrapped.AppLocale.pluralRu(summary.uniqueTracks, "трек", "трека", "треков")}" else if (summary.uniqueTracks <= 1) com.example.aimpwrapped.AppLocale.tr("${summary.uniqueTracks} track", "${summary.uniqueTracks} titre") else com.example.aimpwrapped.AppLocale.tr("${summary.uniqueTracks} tracks", "${summary.uniqueTracks} titres")
                 binding.tvWrappedStatsLine.text = "$dur • $plays • $tracks"
                 binding.layoutWrappedHighlights.visibility = View.VISIBLE
 

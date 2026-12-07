@@ -1,5 +1,30 @@
 package com.example.aimpwrapped
 
+import com.example.aimpwrapped.service.BackgroundProtectionHelper
+import com.example.aimpwrapped.service.LocationCaptureHelper
+import com.example.aimpwrapped.ui.MemoryMapCluster
+import com.example.aimpwrapped.ui.MusicMapClusterer
+import com.example.aimpwrapped.ui.MusicMapPinRenderer
+import kotlinx.coroutines.Job
+import org.osmdroid.config.Configuration
+import org.osmdroid.events.MapListener
+import org.osmdroid.events.ScrollEvent
+import org.osmdroid.events.ZoomEvent
+import android.graphics.Color
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
+import org.osmdroid.tileprovider.tilesource.TileSourceFactory
+import org.osmdroid.tileprovider.tilesource.XYTileSource
+import org.osmdroid.util.BoundingBox
+import org.osmdroid.util.GeoPoint
+import org.osmdroid.views.CustomZoomButtonsController
+import kotlinx.coroutines.delay
+import org.osmdroid.events.MapEventsReceiver
+import org.osmdroid.views.overlay.MapEventsOverlay
+import org.osmdroid.views.overlay.Marker
+import kotlin.math.abs
+import java.io.File
+
 import android.Manifest
 import android.animation.AnimatorSet
 import android.animation.ObjectAnimator
@@ -53,11 +78,13 @@ import com.example.aimpwrapped.ui.ArtistAdapter
 import com.example.aimpwrapped.ui.AutoBackupManager
 import com.example.aimpwrapped.ui.JsonBackupManager
 import com.example.aimpwrapped.ui.LocalAudioArtResolver
+import com.example.aimpwrapped.ui.OnlineCoverFetcher
 import com.example.aimpwrapped.ui.PeriodCategory
 import com.example.aimpwrapped.ui.PeriodTrendInfo
 import com.example.aimpwrapped.ui.StatsDetailAndTrendsHelper
 import com.example.aimpwrapped.ui.TopTrackAudioPlayer
 import com.example.aimpwrapped.ui.TrackAdapter
+import com.example.aimpwrapped.ui.TrackDurationCorrector
 import com.example.aimpwrapped.ui.WrappedPeriodAdapter
 import com.example.aimpwrapped.ui.WrappedPeriodCalculator
 import com.example.aimpwrapped.ui.WrappedPeriodItem
@@ -79,6 +106,32 @@ import java.util.Locale
 @OptIn(ExperimentalCoroutinesApi::class)
 class MainActivity : AppCompatActivity() {
 
+    private var activeSettingsSheetBinding: DialogSettingsBackupBinding? = null
+    private var allGeolocatedEntries: List<PlayLogEntry> = emptyList()
+    private var mapFilterTrackKey: String? = null
+    private var selectedMapCluster: MemoryMapCluster? = null
+    private var mapRenderJob: Job? = null
+    private var mapHasCenteredInitially: Boolean = false
+    private var lastRenderedMapZoom: Double = -1.0
+
+    private val requestLocationPermissionsLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { grants ->
+        val granted = grants[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
+            grants[Manifest.permission.ACCESS_COARSE_LOCATION] == true
+        updateMapLocationBanner()
+        activeSettingsSheetBinding?.let { refreshLocationProtectionUi(it) }
+        if (granted) {
+            LocationCaptureHelper.setLocationTrackingEnabled(this, true)
+            centerMapOnBestAvailablePoint(animate = true)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+                !LocationCaptureHelper.hasBackgroundLocationPermission(this)
+            ) {
+                promptBackgroundLocationPermission()
+            }
+        }
+    }
+
     private lateinit var binding: ActivityMainBinding
     private val trackDao by lazy { AppDatabase.getInstance(applicationContext).trackDao() }
     private val prefs by lazy { getSharedPreferences("aimp_wrapped_prefs", Context.MODE_PRIVATE) }
@@ -95,8 +148,9 @@ class MainActivity : AppCompatActivity() {
     private var isUserSeekingHero = false
     private var lastDisplayedTotalPlays = -1
     private var lastDisplayedUniqueTracks = -1
-    private var latestBackupStatusText = "Vérification…"
+    private var latestBackupStatusText = AppLocale.tr("Checking…", "Vérification…", "Проверка…")
     private var trendsByPeriodKey: Map<String, PeriodTrendInfo> = emptyMap()
+    private var lastForegroundSyncMs: Long = 0L
 
     private val trackAdapter = TrackAdapter(
         onTrackClick = { track ->
@@ -111,7 +165,7 @@ class MainActivity : AppCompatActivity() {
         val activeSince = sinceTimestampFlow.value
         val hasDateFilter = activeSince > earliestDayStartMs && earliestDayStartMs > 0L
         val label = if (hasDateFilter) {
-            "Depuis le ${SimpleDateFormat("dd/MM/yyyy", Locale.FRENCH).format(Date(activeSince))}"
+            AppLocale.tr("Since ${SimpleDateFormat("MMM d, yyyy", Locale.ENGLISH).format(Date(activeSince))}", "Depuis le ${SimpleDateFormat("dd/MM/yyyy", Locale.FRENCH).format(Date(activeSince))}", "С ${SimpleDateFormat("dd.MM.yyyy", AppLocale.locale()).format(Date(activeSince))}")
         } else {
             null
         }
@@ -155,7 +209,7 @@ class MainActivity : AppCompatActivity() {
                 val ok = AlbumArtStorage.saveCustomArtFromUri(this@MainActivity, title, artist, uri)
                 Toast.makeText(
                     this@MainActivity,
-                    if (ok) "Pochette enregistrée !" else "Impossible de charger cette image.",
+                    if (ok) AppLocale.tr("Cover saved!", "Pochette enregistrée !", "Обложка сохранена!") else AppLocale.tr("Unable to load this image.", "Impossible de charger cette image.", "Не удалось загрузить изображение."),
                     Toast.LENGTH_SHORT
                 ).show()
             }
@@ -178,48 +232,230 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    override fun attachBaseContext(newBase: Context) {
+        super.attachBaseContext(AppLocale.wrapContext(newBase))
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        initOsmdroidConfiguration()
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
+        setupMusicMap()
 
         initDurationUnitPreference()
         initQuickTopLimitPreference()
         AlbumArtStorage.purgeLegacyPlaceholderCacheIfNeeded(this)
-        purgeZeroByteArtFiles()
+        lifecycleScope.launch(Dispatchers.IO) { purgeZeroByteArtFiles() }
         applyEdgeToEdgeInsets()
         initSinceDate()
         setupUiControls()
         switchMainSection(SECTION_HOME)
         runHomeEntranceAnimation()
         observeDatabase()
+        observeRecentHistory()
         checkAutomaticPeriodSummaries()
         triggerWeeklyAutoBackup(force = false)
-        lifecycleScope.launch { com.example.aimpwrapped.ui.OnlineCoverFetcher.runDailyAutoCoverSyncIfNeeded(this@MainActivity, trackDao, force = false) }
         ensureAudioPermissionAndScanCovers()
     }
 
+    private fun observeRecentHistory() {
+        val optionButtons = listOf(
+            5 to binding.btnHistoryLimit5,
+            10 to binding.btnHistoryLimit10,
+            20 to binding.btnHistoryLimit20,
+            30 to binding.btnHistoryLimit30
+        )
+        val validLimits = optionButtons.map { it.first }
+        val savedLimit = prefs.getInt("recent_history_limit", 10).let { if (it in validLimits) it else 10 }
+        val limitFlow = kotlinx.coroutines.flow.MutableStateFlow(savedLimit)
+
+        fun updateLimitButtons(selected: Int) {
+            val activeBg = android.content.res.ColorStateList.valueOf(
+                androidx.core.content.ContextCompat.getColor(this, R.color.wrapped_green)
+            )
+            val activeText = androidx.core.content.ContextCompat.getColor(this, R.color.bg_primary)
+            val inactiveText = androidx.core.content.ContextCompat.getColor(this, R.color.text_secondary)
+
+            for ((value, btn) in optionButtons) {
+                if (value == selected) {
+                    btn.setBackgroundResource(R.drawable.bg_pill_badge)
+                    btn.backgroundTintList = activeBg
+                    btn.setTextColor(activeText)
+                } else {
+                    btn.background = null
+                    btn.backgroundTintList = null
+                    btn.setTextColor(inactiveText)
+                }
+            }
+        }
+
+        fun applyHistoryLimit(newLimit: Int) {
+            val normalized = if (newLimit in validLimits) newLimit else 10
+            prefs.edit().putInt("recent_history_limit", normalized).apply()
+            updateLimitButtons(normalized)
+            limitFlow.value = normalized
+        }
+
+        updateLimitButtons(savedLimit)
+        for ((value, btn) in optionButtons) {
+            btn.setOnClickListener { applyHistoryLimit(value) }
+        }
+
+        lifecycleScope.launch {
+            kotlinx.coroutines.flow.combine(trackDao.observeTotalPlays(), limitFlow) { _, limit ->
+                limit
+            }.collect { limit ->
+                val recent = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    trackDao.getRecentPlays(limit)
+                }
+                if (recent.isEmpty()) {
+                    binding.tvRecentHistoryEmpty.visibility = android.view.View.VISIBLE
+                    binding.containerRecentHistory.visibility = android.view.View.GONE
+                } else {
+                    binding.tvRecentHistoryEmpty.visibility = android.view.View.GONE
+                    binding.containerRecentHistory.visibility = android.view.View.VISIBLE
+                    binding.containerRecentHistory.removeAllViews()
+
+                    val density = resources.displayMetrics.density
+                    val timeFmt = java.text.SimpleDateFormat("HH:mm", AppLocale.locale())
+                    val dateTimeFmt = java.text.SimpleDateFormat(when (AppLocale.getLanguage()) { AppLocale.LANG_FR -> "dd/MM HH:mm"; AppLocale.LANG_RU -> "dd.MM HH:mm"; else -> "MM/dd HH:mm" }, AppLocale.locale())
+                    val todayCal = java.util.Calendar.getInstance()
+                    val entryCal = java.util.Calendar.getInstance()
+
+                    recent.forEachIndexed { index, entry ->
+                        val row = android.widget.LinearLayout(this@MainActivity).apply {
+                            orientation = android.widget.LinearLayout.HORIZONTAL
+                            gravity = android.view.Gravity.CENTER_VERTICAL
+                            setPadding(0, (7 * density).toInt(), 0, (7 * density).toInt())
+                            isClickable = true
+                            isFocusable = true
+                            setOnClickListener { promptTrackActions(entry.title, entry.artist) }
+                        }
+
+                        val rankView = android.widget.TextView(this@MainActivity).apply {
+                            layoutParams = android.widget.LinearLayout.LayoutParams((30 * density).toInt(), android.widget.LinearLayout.LayoutParams.WRAP_CONTENT)
+                            text = "#${index + 1}"
+                            textSize = 12f
+                            setTypeface(null, android.graphics.Typeface.BOLD)
+                            setTextColor(
+                                androidx.core.content.ContextCompat.getColor(
+                                    this@MainActivity,
+                                    if (index == 0) R.color.wrapped_green else R.color.text_muted
+                                )
+                            )
+                        }
+
+                        val textCol = android.widget.LinearLayout(this@MainActivity).apply {
+                            orientation = android.widget.LinearLayout.VERTICAL
+                            layoutParams = android.widget.LinearLayout.LayoutParams(0, android.widget.LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                                marginEnd = (8 * density).toInt()
+                            }
+                        }
+
+                        val titleView = android.widget.TextView(this@MainActivity).apply {
+                            text = entry.title
+                            textSize = 14f
+                            maxLines = 1
+                            ellipsize = android.text.TextUtils.TruncateAt.END
+                            setTypeface(null, android.graphics.Typeface.BOLD)
+                            setTextColor(androidx.core.content.ContextCompat.getColor(this@MainActivity, R.color.text_primary))
+                        }
+
+                        val artistView = android.widget.TextView(this@MainActivity).apply {
+                            text = AppLocale.displayArtist(entry.artist)
+                            textSize = 12f
+                            maxLines = 1
+                            ellipsize = android.text.TextUtils.TruncateAt.END
+                            setTextColor(androidx.core.content.ContextCompat.getColor(this@MainActivity, R.color.text_secondary))
+                        }
+
+                        textCol.addView(titleView)
+                        textCol.addView(artistView)
+
+                        entryCal.timeInMillis = entry.playedAt
+                        val isToday = todayCal.get(java.util.Calendar.YEAR) == entryCal.get(java.util.Calendar.YEAR) &&
+                            todayCal.get(java.util.Calendar.DAY_OF_YEAR) == entryCal.get(java.util.Calendar.DAY_OF_YEAR)
+                        val dateLabel = if (isToday) {
+                            AppLocale.tr("Today ${timeFmt.format(java.util.Date(entry.playedAt))}", "Auj. ${timeFmt.format(java.util.Date(entry.playedAt))}", "Сегодня ${timeFmt.format(java.util.Date(entry.playedAt))}")
+                        } else {
+                            dateTimeFmt.format(java.util.Date(entry.playedAt))
+                        }
+
+                        val timeView = android.widget.TextView(this@MainActivity).apply {
+                            text = dateLabel
+                            textSize = 11f
+                            setTextColor(
+                                androidx.core.content.ContextCompat.getColor(
+                                    this@MainActivity,
+                                    if (isToday) R.color.wrapped_gold else R.color.text_secondary
+                                )
+                            )
+                        }
+
+                        row.addView(rankView)
+                        row.addView(textCol)
+                        row.addView(timeView)
+                        binding.containerRecentHistory.addView(row)
+
+                        if (index < recent.lastIndex) {
+                            val divider = android.view.View(this@MainActivity).apply {
+                                layoutParams = android.widget.LinearLayout.LayoutParams(
+                                    android.widget.LinearLayout.LayoutParams.MATCH_PARENT,
+                                    1
+                                )
+                                setBackgroundColor(androidx.core.content.ContextCompat.getColor(this@MainActivity, R.color.stroke_subtle))
+                            }
+                            binding.containerRecentHistory.addView(divider)
+                        }
+                    }
+                }
+            }
+        }
+    }
     override fun onResume() {
         super.onResume()
+        BackgroundProtectionHelper.ensureListenerBound(this)
+        activeSettingsSheetBinding?.let {
+            refreshBatteryProtectionUi(it)
+            refreshLocationProtectionUi(it)
+        }
+        updateMapLocationBanner()
+        if (mainSectionFlow.value == SECTION_MAP) {
+            binding.osmMapView.onResume()
+            reloadMapMemories(autoCenter = false)
+        }
         updatePermissionBanner()
         refreshHabitsCard()
-        lifecycleScope.launch { com.example.aimpwrapped.ui.TrackDurationCorrector.recalibrateAllTracks(this@MainActivity, trackDao) }
         refreshWrappedArchive()
-        lifecycleScope.launch { com.example.aimpwrapped.ui.OnlineCoverFetcher.runDailyAutoCoverSyncIfNeeded(this@MainActivity, trackDao, force = false) }
-        if (LocalAudioArtResolver.hasAudioPermission(this)) {
-            scanExistingLibraryCovers()
+
+        val now = System.currentTimeMillis()
+        if (now - lastForegroundSyncMs >= 15_000L) {
+            lastForegroundSyncMs = now
+            lifecycleScope.launch {
+                TrackDurationCorrector.recalibrateAllTracks(this@MainActivity, trackDao)
+            }
+            lifecycleScope.launch {
+                OnlineCoverFetcher.runDailyAutoCoverSyncIfNeeded(this@MainActivity, trackDao, force = false)
+            }
+            if (LocalAudioArtResolver.hasAudioPermission(this)) {
+                scanExistingLibraryCovers()
+            }
         }
     }
 
     override fun onPause() {
         super.onPause()
         TopTrackAudioPlayer.pause()
+        binding.osmMapView.onPause()
     }
 
     override fun onDestroy() {
         equalizerAnimatorSet?.cancel()
+        mapRenderJob?.cancel()
         TopTrackAudioPlayer.stop()
+        binding.osmMapView.onDetach()
         super.onDestroy()
     }
 
@@ -232,14 +468,14 @@ class MainActivity : AppCompatActivity() {
     private fun initQuickTopLimitPreference() {
         val saved = prefs.getInt(KEY_QUICK_TOP_LIMIT, 3)
         quickTopLimit = if (saved in listOf(3, 5, 10)) saved else 3
-        binding.tvTopArtistsTitle.text = "Top $quickTopLimit Artistes"
+        binding.tvTopArtistsTitle.text = AppLocale.tr("Top $quickTopLimit Artists", "Top $quickTopLimit Artistes", "Топ-$quickTopLimit исполнителей")
     }
 
     private fun setQuickTopLimit(limit: Int) {
         val normalized = if (limit in listOf(3, 5, 10)) limit else 3
         quickTopLimit = normalized
         prefs.edit().putInt(KEY_QUICK_TOP_LIMIT, normalized).apply()
-        binding.tvTopArtistsTitle.text = "Top $normalized Artistes"
+        binding.tvTopArtistsTitle.text = AppLocale.tr("Top $normalized Artists", "Top $normalized Artistes", "Топ-$normalized исполнителей")
         renderTopArtists(latestSortedArtists, sortModeFlow.value == SORT_DURATION)
     }
 
@@ -259,7 +495,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun updateDurationUnitBadge(useMinutes: Boolean) {
-        binding.btnToggleDurationUnit.text = if (useMinutes) "Minutes ⇄" else "Heures ⇄"
+        binding.btnToggleDurationUnit.text = if (useMinutes) AppLocale.tr("Minutes ⇄", "Minutes ⇄", "Минуты ⇄") else AppLocale.tr("Hours ⇄", "Heures ⇄", "Часы ⇄")
     }
 
     private fun runHomeEntranceAnimation() {
@@ -327,7 +563,7 @@ class MainActivity : AppCompatActivity() {
             ensureAudioPermissionAndScanCovers()
             Toast.makeText(
                 this,
-                "Autorisez l'accès à Musique et audio pour écouter le morceau.",
+                AppLocale.tr("Allow Music and audio access to play the track.", "Autorisez l'accès à Musique et audio pour écouter le morceau.", "Разрешите доступ к музыке и аудио, чтобы воспроизвести трек."),
                 Toast.LENGTH_LONG
             ).show()
             return
@@ -337,7 +573,7 @@ class MainActivity : AppCompatActivity() {
         if (!started) {
             Toast.makeText(
                 this,
-                "Fichier audio introuvable localement pour « $title ».",
+                AppLocale.tr("Local audio file not found for \"$title\".", "Fichier audio introuvable localement pour « $title ».", "Локальный аудиофайл для «$title» не найден."),
                 Toast.LENGTH_SHORT
             ).show()
         }
@@ -367,9 +603,9 @@ class MainActivity : AppCompatActivity() {
 
     private fun promptTrackActions(title: String, artist: String) {
         val options = arrayOf(
-            "Fiche détaillée du morceau",
-            "Fiche détaillée de l'artiste",
-            "Changer la pochette d'album"
+            AppLocale.tr("Track details", "Fiche détaillée du morceau", "Подробнее о треке"),
+            AppLocale.tr("Artist details", "Fiche détaillée de l'artiste", "Подробнее об исполнителе"),
+            AppLocale.tr("Change album cover", "Changer la pochette d'album", "Изменить обложку альбома")
         )
         MaterialAlertDialogBuilder(this)
             .setTitle("$title — $artist")
@@ -390,14 +626,14 @@ class MainActivity : AppCompatActivity() {
     private fun promptPickCustomCover(title: String?, artist: String) {
         val label = if (title != null) "$title — $artist" else artist
         MaterialAlertDialogBuilder(this)
-            .setTitle("Pochette d'album")
-            .setMessage("Choisir une image depuis votre galerie pour :\n$label")
-            .setPositiveButton("Choisir une image") { _, _ ->
+            .setTitle(AppLocale.tr("Album cover", "Pochette d'album", "Обложка альбома"))
+            .setMessage(AppLocale.tr("Choose an image from your gallery for:\n$label", "Choisir une image depuis votre galerie pour :\n$label", "Выберите изображение из галереи для:\n$label"))
+            .setPositiveButton(AppLocale.tr("Choose image", "Choisir une image", "Выбрать изображение")) { _, _ ->
                 pendingArtTargetTitle = title
                 pendingArtTargetArtist = artist
                 pickCustomArtLauncher.launch("image/*")
             }
-            .setNegativeButton("Annuler", null)
+            .setNegativeButton(AppLocale.tr("Cancel", "Annuler", "Отмена"), null)
             .show()
     }
 
@@ -433,7 +669,7 @@ class MainActivity : AppCompatActivity() {
                     )
                 }
 
-                sheetBinding.tvDetailBadge.text = "FICHE ARTISTE"
+                sheetBinding.tvDetailBadge.text = AppLocale.tr("ARTIST PROFILE", "FICHE ARTISTE", "ПРОФИЛЬ ИСПОЛНИТЕЛЯ")
                 sheetBinding.tvDetailTitle.text = detail.title
                 sheetBinding.tvDetailSubtitle.text = detail.subtitle
                 sheetBinding.tvDetailTotalDuration.text = WrappedPeriodCalculator.formatDuration(detail.totalDurationMs)
@@ -445,9 +681,9 @@ class MainActivity : AppCompatActivity() {
                 if (periodLabel != null) {
                     sheetBinding.tvDetailPeriodScope.isVisible = true
                     sheetBinding.tvDetailPeriodScope.text = if (showAllTime) {
-                        "📅 Tout l'historique  •  Revenir à : $periodLabel ⇄"
+                        AppLocale.tr("📅 All-time history  •  Back to: $periodLabel ⇄", "📅 Tout l'historique  •  Revenir à : $periodLabel ⇄", "📅 Вся история  •  Назад к: $periodLabel ⇄")
                     } else {
-                        "📅 $periodLabel  •  Voir tout l'historique ⇄"
+                        AppLocale.tr("📅 $periodLabel  •  View all-time history ⇄", "📅 $periodLabel  •  Voir tout l'historique ⇄", "📅 $periodLabel  •  Показать всю историю ⇄")
                     }
                 } else {
                     sheetBinding.tvDetailPeriodScope.isVisible = false
@@ -458,7 +694,7 @@ class MainActivity : AppCompatActivity() {
                 val topTrack = detail.rankedTracks.firstOrNull()
                 if (topTrack != null) {
                     sheetBinding.btnDetailPlay.isVisible = true
-                    sheetBinding.btnDetailPlay.text = "▶ Écouter #1"
+                    sheetBinding.btnDetailPlay.text = AppLocale.tr("▶ Play #1", "▶ Écouter #1", "▶ Слушать #1")
                     sheetBinding.btnDetailPlay.setOnClickListener {
                         toggleTrackAudioWithFeedback(topTrack.title, topTrack.artist)
                     }
@@ -475,7 +711,7 @@ class MainActivity : AppCompatActivity() {
                     sheetBinding.layoutDetailTracksSection.isVisible = false
                 } else {
                     sheetBinding.layoutDetailTracksSection.isVisible = true
-                    sheetBinding.tvDetailTracksHeader.text = "MORCEAUX ÉCOUTÉS (${detail.rankedTracks.size})"
+                    sheetBinding.tvDetailTracksHeader.text = AppLocale.tr("TRACKS PLAYED (${detail.rankedTracks.size})", "MORCEAUX ÉCOUTÉS (${detail.rankedTracks.size})", "ПРОСЛУШАННЫЕ ТРЕКИ (${detail.rankedTracks.size})")
                     sheetBinding.containerDetailTracks.removeAllViews()
                     detail.rankedTracks.forEachIndexed { idx, track ->
                         val rowBinding = ItemStoryTrackBinding.inflate(
@@ -516,6 +752,7 @@ class MainActivity : AppCompatActivity() {
         loadAndRenderArtistScope()
         dialog.show()
     }
+
     private fun showTrackDetailDialog(title: String, artistName: String) {
         lifecycleScope.launch {
             val detail = withContext(Dispatchers.IO) {
@@ -529,7 +766,7 @@ class MainActivity : AppCompatActivity() {
             dialog.setContentView(sheetBinding.root)
             dialog.behavior.state = BottomSheetBehavior.STATE_EXPANDED
 
-            sheetBinding.tvDetailBadge.text = "FICHE MORCEAU"
+            sheetBinding.tvDetailBadge.text = AppLocale.tr("TRACK PROFILE", "FICHE MORCEAU", "ПРОФИЛЬ ТРЕКА")
             sheetBinding.tvDetailTitle.text = detail.title
             sheetBinding.tvDetailSubtitle.text = detail.subtitle
             sheetBinding.tvDetailTotalDuration.text = WrappedPeriodCalculator.formatDuration(detail.totalDurationMs)
@@ -542,7 +779,7 @@ class MainActivity : AppCompatActivity() {
             AlbumArtStorage.bindTrackArt(sheetBinding.ivDetailArt, detail.title, detail.subtitle)
 
             sheetBinding.btnDetailPlay.isVisible = true
-            sheetBinding.btnDetailPlay.text = "▶ Écouter"
+            sheetBinding.btnDetailPlay.text = AppLocale.tr("▶ Play", "▶ Écouter", "▶ Слушать")
             sheetBinding.btnDetailPlay.setOnClickListener {
                 toggleTrackAudioWithFeedback(detail.title, detail.subtitle)
             }
@@ -579,12 +816,13 @@ class MainActivity : AppCompatActivity() {
     private fun initSinceDate() {
         lifecycleScope.launch {
             val earliest = withContext(Dispatchers.IO) { trackDao.getEarliestPlayTimestamp() }
-            earliestDayStartMs = computeDayStartMs(earliest)
+            earliestDayStartMs = if (earliest != null) computeDayStartMs(earliest) else 0L
             val saved = prefs.getLong(KEY_SINCE_TIMESTAMP, -1L)
             if (saved > 0L) {
-                updateSinceTimestamp(saved)
+                updateSinceTimestamp(saved, persistExplicitChoice = false)
             } else {
-                updateSinceTimestamp(earliestDayStartMs)
+                val defaultStart = if (earliest != null) earliestDayStartMs else computeDayStartMs(null)
+                updateSinceTimestamp(defaultStart, persistExplicitChoice = false)
             }
         }
     }
@@ -592,17 +830,21 @@ class MainActivity : AppCompatActivity() {
     private fun resetSinceDateToEarliest() {
         lifecycleScope.launch {
             val earliest = withContext(Dispatchers.IO) { trackDao.getEarliestPlayTimestamp() }
-            earliestDayStartMs = computeDayStartMs(earliest)
-            updateSinceTimestamp(earliestDayStartMs)
+            earliestDayStartMs = if (earliest != null) computeDayStartMs(earliest) else 0L
+            prefs.edit().remove(KEY_SINCE_TIMESTAMP).apply()
+            val defaultStart = if (earliest != null) earliestDayStartMs else computeDayStartMs(null)
+            updateSinceTimestamp(defaultStart, persistExplicitChoice = false)
         }
     }
 
-    private fun updateSinceTimestamp(timestampMs: Long) {
+    private fun updateSinceTimestamp(timestampMs: Long, persistExplicitChoice: Boolean) {
         sinceTimestampFlow.value = timestampMs
-        prefs.edit().putLong(KEY_SINCE_TIMESTAMP, timestampMs).apply()
-        val formatted = SimpleDateFormat("dd/MM/yyyy", Locale.FRENCH).format(Date(timestampMs))
-        binding.tvSinceDateBadge.text = "Depuis le $formatted"
-        binding.btnRankingsSinceDate.text = "📅 Depuis le $formatted"
+        if (persistExplicitChoice) {
+            prefs.edit().putLong(KEY_SINCE_TIMESTAMP, timestampMs).apply()
+        }
+        val formatted = SimpleDateFormat(AppLocale.tr("MMM d, yyyy", "dd/MM/yyyy", "dd.MM.yyyy"), AppLocale.locale()).format(Date(timestampMs))
+        binding.tvSinceDateBadge.text = AppLocale.tr("Since $formatted", "Depuis le $formatted", "С $formatted")
+        binding.btnRankingsSinceDate.text = AppLocale.tr("📅 Since $formatted", "📅 Depuis le $formatted", "📅 С $formatted")
         binding.btnRankingsResetDate.isVisible = earliestDayStartMs > 0L && timestampMs > earliestDayStartMs
     }
 
@@ -618,6 +860,7 @@ class MainActivity : AppCompatActivity() {
         binding.navTabHome.setOnClickListener { switchMainSection(SECTION_HOME) }
         binding.navTabRankings.setOnClickListener { switchMainSection(SECTION_RANKINGS) }
         binding.navTabWrapped.setOnClickListener { switchMainSection(SECTION_WRAPPED) }
+        binding.navTabMap.setOnClickListener { switchMainSection(SECTION_MAP) }
 
         binding.btnToggleDurationUnit.setOnClickListener {
             setDurationUnit(!WrappedPeriodCalculator.useMinutesOnly)
@@ -723,11 +966,13 @@ class MainActivity : AppCompatActivity() {
         binding.scrollHomeView.isVisible = section == SECTION_HOME
         binding.layoutRankingsView.isVisible = section == SECTION_RANKINGS
         binding.layoutWrappedView.isVisible = section == SECTION_WRAPPED
+        binding.layoutMapView.isVisible = section == SECTION_MAP
 
         binding.tvHeaderSubtitle.text = when (section) {
-            SECTION_HOME -> "Vue d'ensemble"
-            SECTION_RANKINGS -> "Vos titres & artistes"
-            else -> "Vos bilans périodiques"
+            SECTION_HOME -> AppLocale.tr("Overview", "Vue d'ensemble", "Обзор")
+            SECTION_RANKINGS -> AppLocale.tr("Your tracks & artists", "Vos titres & artistes", "Ваши треки и исполнители")
+            SECTION_WRAPPED -> AppLocale.tr("Your periodic summaries", "Vos bilans périodiques", "Ваши периодические итоги")
+            else -> AppLocale.tr("Your listening map", "Votre carte des écoutes", "Ваша карта прослушиваний")
         }
 
         val green = ContextCompat.getColor(this, R.color.wrapped_green)
@@ -737,8 +982,15 @@ class MainActivity : AppCompatActivity() {
         val navItems = listOf(
             Triple(binding.navTabHome, binding.ivNavHome, binding.tvNavHome),
             Triple(binding.navTabRankings, binding.ivNavRankings, binding.tvNavRankings),
-            Triple(binding.navTabWrapped, binding.ivNavWrapped, binding.tvNavWrapped)
+            Triple(binding.navTabWrapped, binding.ivNavWrapped, binding.tvNavWrapped),
+            Triple(binding.navTabMap, binding.ivNavMap, binding.tvNavMap)
         )
+
+        if (section == SECTION_MAP) {
+            binding.osmMapView.onResume()
+            updateMapLocationBanner()
+            reloadMapMemories(autoCenter = !mapHasCenteredInitially)
+        }
 
         navItems.forEachIndexed { index, (container, icon, label) ->
             val isSelected = index == section
@@ -793,7 +1045,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun updateSortPillText(mode: Int) {
-        val label = if (mode == SORT_PLAYS) "⇅ Écoutes" else "⇅ Durée"
+        val label = if (mode == SORT_PLAYS) AppLocale.tr("⇅ Plays", "⇅ Écoutes", "⇅ Прослушивания") else AppLocale.tr("⇅ Duration", "⇅ Durée", "⇅ Длительность")
         binding.btnToggleSortRankings.text = label
         binding.btnToggleSortWrapped.text = label
     }
@@ -831,7 +1083,29 @@ class MainActivity : AppCompatActivity() {
 
         updateSheetUnitSelection(sheetBinding, WrappedPeriodCalculator.useMinutesOnly)
         updateSheetTopLimitSelection(sheetBinding, quickTopLimit)
+        updateSheetLanguageSelection(sheetBinding, AppLocale.getLanguage(this))
 
+        sheetBinding.btnSheetLangEn.setOnClickListener {
+            if (AppLocale.getLanguage(this) != AppLocale.LANG_EN) {
+                AppLocale.setLanguage(this, AppLocale.LANG_EN)
+                dialog.dismiss()
+                recreate()
+            }
+        }
+        sheetBinding.btnSheetLangFr.setOnClickListener {
+            if (AppLocale.getLanguage(this) != AppLocale.LANG_FR) {
+                AppLocale.setLanguage(this, AppLocale.LANG_FR)
+                dialog.dismiss()
+                recreate()
+            }
+        }
+        sheetBinding.btnSheetLangRu.setOnClickListener {
+            if (AppLocale.getLanguage(this) != AppLocale.LANG_RU) {
+                AppLocale.setLanguage(this, AppLocale.LANG_RU)
+                dialog.dismiss()
+                recreate()
+            }
+        }
         sheetBinding.btnSheetUnitMinutes.setOnClickListener {
             setDurationUnit(true)
             updateSheetUnitSelection(sheetBinding, true)
@@ -875,24 +1149,49 @@ class MainActivity : AppCompatActivity() {
             importDocumentLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
         }
 
-        sheetBinding.btnSheetRescanArt.text = "Rescanner maintenant (${com.example.aimpwrapped.ui.OnlineCoverFetcher.getLastSyncLabel(this)})"
+        sheetBinding.btnSheetRescanArt.text = AppLocale.tr("Rescan now (${OnlineCoverFetcher.getLastSyncLabel(this)})", "Rescanner maintenant (${OnlineCoverFetcher.getLastSyncLabel(this)})", "Сканировать сейчас (${OnlineCoverFetcher.getLastSyncLabel(this)})")
         sheetBinding.btnSheetRescanArt.setOnClickListener {
             dialog.dismiss()
             if (!LocalAudioArtResolver.hasAudioPermission(this)) {
                 ensureAudioPermissionAndScanCovers()
             } else {
                 lifecycleScope.launch {
-                    val added = com.example.aimpwrapped.ui.OnlineCoverFetcher.runDailyAutoCoverSyncIfNeeded(
+                    val added = OnlineCoverFetcher.runDailyAutoCoverSyncIfNeeded(
                         this@MainActivity,
                         trackDao,
                         force = true
                     ).coerceAtLeast(0)
                     Toast.makeText(
                         this@MainActivity,
-                        "Pochettes synchronisées (+$added nouvelle(s) trouvée(s)) !",
+                        AppLocale.tr("Covers synced (+$added new found)!", "Pochettes synchronisées (+$added nouvelle(s) trouvée(s)) !", "Обложки синхронизированы (найдено новых: +$added)!"),
                         Toast.LENGTH_LONG
                     ).show()
                 }
+            }
+        }
+
+        activeSettingsSheetBinding = sheetBinding
+        refreshBatteryProtectionUi(sheetBinding)
+        refreshLocationProtectionUi(sheetBinding)
+        sheetBinding.btnSheetLocationPerm.setOnClickListener {
+            if (!LocationCaptureHelper.hasAnyLocationPermission(this)) {
+                requestForegroundLocationPermission()
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+                !LocationCaptureHelper.hasBackgroundLocationPermission(this)
+            ) {
+                promptBackgroundLocationPermission()
+            } else {
+                val next = !LocationCaptureHelper.isLocationTrackingEnabled(this)
+                LocationCaptureHelper.setLocationTrackingEnabled(this, next)
+                refreshLocationProtectionUi(sheetBinding)
+            }
+        }
+        sheetBinding.btnSheetBatteryOptimize.setOnClickListener {
+            BackgroundProtectionHelper.openBatteryOptimizationSettings(this)
+        }
+        dialog.setOnDismissListener {
+            if (activeSettingsSheetBinding === sheetBinding) {
+                activeSettingsSheetBinding = null
             }
         }
 
@@ -902,6 +1201,46 @@ class MainActivity : AppCompatActivity() {
         }
 
         dialog.show()
+    }
+
+    private fun refreshBatteryProtectionUi(sheetBinding: DialogSettingsBackupBinding) {
+        val (statusText, isProtected) = BackgroundProtectionHelper.getStatusSummary(this)
+        sheetBinding.tvSheetBatteryStatus.text = statusText
+        sheetBinding.btnSheetBatteryOptimize.text = if (
+            BackgroundProtectionHelper.isBatteryOptimizationIgnored(this)
+        ) {
+            getString(R.string.btn_battery_settings)
+        } else {
+            getString(R.string.btn_battery_unrestrict)
+        }
+        val accentColor = ContextCompat.getColor(
+            this,
+            if (isProtected) R.color.wrapped_green else R.color.text_primary
+        )
+        sheetBinding.btnSheetBatteryOptimize.setTextColor(accentColor)
+    }
+
+    private fun updateSheetLanguageSelection(sheetBinding: DialogSettingsBackupBinding, currentLang: String) {
+        val activeBg = android.content.res.ColorStateList.valueOf(ContextCompat.getColor(this, R.color.wrapped_green))
+        val activeText = ContextCompat.getColor(this, R.color.bg_primary)
+        val inactiveText = ContextCompat.getColor(this, R.color.text_secondary)
+
+        val buttons = listOf(
+            AppLocale.LANG_EN to sheetBinding.btnSheetLangEn,
+            AppLocale.LANG_FR to sheetBinding.btnSheetLangFr,
+            AppLocale.LANG_RU to sheetBinding.btnSheetLangRu
+        )
+        for ((langCode, btn) in buttons) {
+            if (langCode == currentLang) {
+                btn.setBackgroundResource(R.drawable.bg_pill_badge)
+                btn.backgroundTintList = activeBg
+                btn.setTextColor(activeText)
+            } else {
+                btn.background = null
+                btn.backgroundTintList = null
+                btn.setTextColor(inactiveText)
+            }
+        }
     }
 
     private fun updateSheetUnitSelection(sheetBinding: DialogSettingsBackupBinding, useMinutes: Boolean) {
@@ -983,7 +1322,7 @@ class MainActivity : AppCompatActivity() {
             if (force && status.justCreatedNow) {
                 Toast.makeText(
                     this@MainActivity,
-                    "Sauvegarde enregistrée dans Téléchargements/AIMP Wrapped",
+                    AppLocale.tr("Backup saved in Downloads/AIMP Wrapped", "Sauvegarde enregistrée dans Téléchargements/AIMP Wrapped", "Резервная копия сохранена в Загрузки/AIMP Wrapped"),
                     Toast.LENGTH_SHORT
                 ).show()
             }
@@ -995,12 +1334,12 @@ class MainActivity : AppCompatActivity() {
             val habits = trackDao.getListeningHabits()
             latestHabits = habits
             if (!habits.hasData) {
-                binding.tvHabitChronotype.text = "Profil horaire : en attente d'écoutes"
-                binding.tvHabitFavoriteDay.text = "Jour préféré : —"
+                binding.tvHabitChronotype.text = AppLocale.tr("Time profile: waiting for plays", "Profil horaire : en attente d'écoutes", "Профиль по времени: ожидание прослушиваний")
+                binding.tvHabitFavoriteDay.text = AppLocale.tr("Favorite day: —", "Jour préféré : —", "Любимый день: —")
             } else {
                 binding.tvHabitChronotype.text = habits.chronotypeTitle
                 binding.tvHabitFavoriteDay.text =
-                    "Jour préféré : ${habits.favoriteDayLabel} • Record : ${habits.bestSingleDayLabel}"
+                    AppLocale.tr("Favorite day: ${habits.favoriteDayLabel} • Record: ${habits.bestSingleDayLabel}", "Jour préféré : ${habits.favoriteDayLabel} • Record : ${habits.bestSingleDayLabel}", "Любимый день: ${habits.favoriteDayLabel} • Рекорд: ${habits.bestSingleDayLabel}")
             }
         }
     }
@@ -1008,7 +1347,7 @@ class MainActivity : AppCompatActivity() {
     private fun showDetailedHabitsDialog() {
         val habits = latestHabits
         if (habits == null || !habits.hasData) {
-            Toast.makeText(this, "Pas encore assez de données d'écoute.", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, AppLocale.tr("Not enough listening data yet.", "Pas encore assez de données d'écoute.", "Пока недостаточно данных о прослушиваниях."), Toast.LENGTH_SHORT).show()
             return
         }
 
@@ -1105,13 +1444,13 @@ class MainActivity : AppCompatActivity() {
                     set(year, month, dayOfMonth, 0, 0, 0)
                     set(Calendar.MILLISECOND, 0)
                 }
-                updateSinceTimestamp(chosen.timeInMillis)
+                updateSinceTimestamp(chosen.timeInMillis, persistExplicitChoice = true)
             },
             cal.get(Calendar.YEAR),
             cal.get(Calendar.MONTH),
             cal.get(Calendar.DAY_OF_MONTH)
         )
-        dialog.setButton(DialogInterface.BUTTON_NEUTRAL, "Tout l'historique") { _, _ ->
+        dialog.setButton(DialogInterface.BUTTON_NEUTRAL, AppLocale.tr("All-time", "Tout l'historique", "За всё время")) { _, _ ->
             resetSinceDateToEarliest()
         }
         dialog.show()
@@ -1170,6 +1509,7 @@ class MainActivity : AppCompatActivity() {
         val limit = quickTopLimit
         val byDuration = sortModeFlow.value == SORT_DURATION
         val trend = trendsByPeriodKey[summary.periodKey]
+        val pRange = allWrappedItemsFlow.value.firstOrNull { it.summary.periodKey == summary.periodKey }?.range
 
         val orderedArtists = if (byDuration) {
             summary.topArtists.sortedWith(
@@ -1192,7 +1532,7 @@ class MainActivity : AppCompatActivity() {
         dialog.setContentView(sheetBinding.root)
         dialog.behavior.state = BottomSheetBehavior.STATE_EXPANDED
 
-        sheetBinding.tvStoryBadge.text = if (isAutomatic) "BILAN AUTOMATIQUE" else "BILAN WRAPPED"
+        sheetBinding.tvStoryBadge.text = if (isAutomatic) AppLocale.tr("AUTOMATIC SUMMARY", "BILAN AUTOMATIQUE", "АВТОМАТИЧЕСКИЙ ИТОГ") else AppLocale.tr("WRAPPED SUMMARY", "BILAN WRAPPED", "ИТОГИ WRAPPED")
         if (trend != null) {
             sheetBinding.tvStoryTrendBadge.isVisible = true
             sheetBinding.tvStoryTrendBadge.text = trend.badgeText
@@ -1237,13 +1577,13 @@ class MainActivity : AppCompatActivity() {
                 val topKey = TopTrackAudioPlayer.buildTrackKey(topTrack.title, topTrack.artist)
                 val initialState = TopTrackAudioPlayer.playbackStateFlow.value
                 sheetBinding.btnStoryPlayTopTrack.text =
-                    if (initialState.activeTrackKey == topKey && initialState.isPlaying) "⏸ Pause" else "▶ Écouter"
+                    if (initialState.activeTrackKey == topKey && initialState.isPlaying) AppLocale.tr("⏸ Pause", "⏸ Pause", "⏸ Пауза") else AppLocale.tr("▶ Play", "▶ Écouter", "▶ Слушать")
 
                 sheetBinding.btnStoryPlayTopTrack.setOnClickListener {
                     toggleTrackAudioWithFeedback(topTrack.title, topTrack.artist)
                     val updated = TopTrackAudioPlayer.playbackStateFlow.value
                     sheetBinding.btnStoryPlayTopTrack.text =
-                        if (updated.activeTrackKey == topKey && updated.isPlaying) "⏸ Pause" else "▶ Écouter"
+                        if (updated.activeTrackKey == topKey && updated.isPlaying) AppLocale.tr("⏸ Pause", "⏸ Pause", "⏸ Пауза") else AppLocale.tr("▶ Play", "▶ Écouter", "▶ Слушать")
                 }
             } else {
                 sheetBinding.cardStoryTopTrack.isVisible = false
@@ -1271,7 +1611,6 @@ class MainActivity : AppCompatActivity() {
                     AlbumArtStorage.bindArtistArt(img, artist.artist)
                     row.setOnClickListener {
                         dialog.dismiss()
-                        val pRange = allWrappedItemsFlow.value.firstOrNull { it.summary.periodKey == summary.periodKey }?.range
                         showArtistDetailDialog(
                             artistName = artist.artist,
                             startMs = pRange?.startMs ?: 0L,
@@ -1301,7 +1640,12 @@ class MainActivity : AppCompatActivity() {
                 AlbumArtStorage.bindArtistArt(extraRow.ivArtistRowArt, artist.artist)
                 extraRow.root.setOnClickListener {
                     dialog.dismiss()
-                    showArtistDetailDialog(artist.artist)
+                    showArtistDetailDialog(
+                        artistName = artist.artist,
+                        startMs = pRange?.startMs ?: 0L,
+                        endMs = pRange?.endMs ?: Long.MAX_VALUE,
+                        periodLabel = summary.periodLabel
+                    )
                 }
                 sheetBinding.containerExtraStoryArtists.addView(extraRow.root)
             }
@@ -1340,15 +1684,15 @@ class MainActivity : AppCompatActivity() {
                 val shareBody = buildString {
                     append("AIMP Wrapped — ${summary.periodLabel}\n")
                     if (trend != null) {
-                        append("• Tendance : ${trend.badgeText}\n")
+                        append(AppLocale.tr("• Trend: ${trend.badgeText}\n", "• Tendance : ${trend.badgeText}\n", "• Тренд: ${trend.badgeText}\n"))
                     }
-                    append("• Temps d'écoute : ${WrappedPeriodCalculator.formatDuration(summary.totalDurationMs)}\n")
-                    append("• Écoutes : ${summary.totalPlays} (${summary.uniqueTracks} titres)\n\n")
-                    append("TOP ${orderedArtists.size} ARTISTES\n")
+                    append(AppLocale.tr("• Listening time: ${WrappedPeriodCalculator.formatDuration(summary.totalDurationMs)}\n", "• Temps d'écoute : ${WrappedPeriodCalculator.formatDuration(summary.totalDurationMs)}\n", "• Время прослушивания: ${WrappedPeriodCalculator.formatDuration(summary.totalDurationMs)}\n"))
+                    append(AppLocale.tr("• Plays: ${summary.totalPlays} (${summary.uniqueTracks} tracks)\n\n", "• Écoutes : ${summary.totalPlays} (${summary.uniqueTracks} titres)\n\n", "• Прослушивания: ${summary.totalPlays} (${summary.uniqueTracks} ${AppLocale.pluralRu(summary.uniqueTracks, "трек", "трека", "треков")})\n\n"))
+                    append(AppLocale.tr("TOP ${orderedArtists.size} ARTISTS\n", "TOP ${orderedArtists.size} ARTISTES\n", "ТОП-${orderedArtists.size} ИСПОЛНИТЕЛЕЙ\n"))
                     orderedArtists.forEachIndexed { idx, artist ->
                         append("#${idx + 1} ${artist.artist} (${formatPlays(artist.totalPlays)})\n")
                     }
-                    append("\nTOP ${orderedTracks.size} TITRES\n")
+                    append(AppLocale.tr("\nTOP ${orderedTracks.size} TRACKS\n", "\nTOP ${orderedTracks.size} TITRES\n", "\nТОП-${orderedTracks.size} ТРЕКОВ\n"))
                     orderedTracks.forEachIndexed { idx, track ->
                         append("#${idx + 1} ${track.title} — ${track.artist} (${formatPlays(track.playCount)})\n")
                     }
@@ -1359,7 +1703,7 @@ class MainActivity : AppCompatActivity() {
                     putExtra(Intent.EXTRA_SUBJECT, "AIMP Wrapped — ${summary.periodLabel}")
                     putExtra(Intent.EXTRA_TEXT, shareBody)
                 }
-                startActivity(Intent.createChooser(sendIntent, "Partager ce bilan Wrapped"))
+                startActivity(Intent.createChooser(sendIntent, AppLocale.tr("Share this Wrapped summary", "Partager ce bilan Wrapped", "Поделиться итогами Wrapped")))
             }
         }
 
@@ -1389,6 +1733,7 @@ class MainActivity : AppCompatActivity() {
                         lastDisplayedTotalPlays = total
                         refreshHabitsCard()
                         refreshWrappedArchive()
+                        if (mainSectionFlow.value == SECTION_MAP) { reloadMapMemories(autoCenter = false) }
                     }
                 }
 
@@ -1405,7 +1750,7 @@ class MainActivity : AppCompatActivity() {
                         .collect { stats ->
                             latestSinceDurationMs = stats.totalDurationMs
                             binding.tvSinceDuration.text = WrappedPeriodCalculator.formatDuration(stats.totalDurationMs)
-                            binding.tvSincePlaysCount.text = "${formatPlays(stats.playCount)} sur la période"
+                            binding.tvSincePlaysCount.text = AppLocale.tr("${formatPlays(stats.playCount)} in period", "${formatPlays(stats.playCount)} sur la période", "${formatPlays(stats.playCount)} за период")
                         }
                 }
 
@@ -1437,10 +1782,10 @@ class MainActivity : AppCompatActivity() {
                         val isHeroActive = heroKey != null && state.activeTrackKey == heroKey
 
                         if (isHeroActive && state.isPlaying) {
-                            binding.btnHeroPlayPause.text = "⏸ Pause"
+                            binding.btnHeroPlayPause.text = AppLocale.tr("⏸ Pause", "⏸ Pause", "⏸ Пауза")
                             startEqualizerAnimation()
                         } else {
-                            binding.btnHeroPlayPause.text = "▶ Écouter"
+                            binding.btnHeroPlayPause.text = AppLocale.tr("▶ Play", "▶ Écouter", "▶ Слушать")
                             stopEqualizerAnimation()
                         }
 
@@ -1522,6 +1867,10 @@ class MainActivity : AppCompatActivity() {
                         trackAdapter.notifyDataSetChanged()
                         artistAdapter.notifyDataSetChanged()
                         wrappedAdapter.notifyDataSetChanged()
+                        MusicMapPinRenderer.clearCache()
+                        if (mainSectionFlow.value == SECTION_MAP) {
+                            renderClustersOnMap(debounceMs = 60L)
+                        }
                     }
                 }
             }
@@ -1569,13 +1918,14 @@ class MainActivity : AppCompatActivity() {
             val template = templateByKey[trackKey]
             val entryTs = entry.playedAt
             val entryDur = entry.durationMs
+            val playInc = if (entry.isPlay == 1) 1 else 0
 
             if (template != null) {
                 val acc = trackMap[trackKey]
                 if (acc == null) {
-                    trackMap[trackKey] = TrackAcc(template, 1, entryDur, entryTs)
+                    trackMap[trackKey] = TrackAcc(template, playInc, entryDur, entryTs)
                 } else {
-                    acc.count += 1
+                    acc.count += playInc
                     acc.durationMs += entryDur
                     if (entryTs > acc.lastTs) acc.lastTs = entryTs
                 }
@@ -1586,20 +1936,20 @@ class MainActivity : AppCompatActivity() {
                 val display = artistTemplateByName[artistKey]?.artist ?: cleanArtist
                 artistMap[artistKey] = ArtistAcc(
                     displayName = display,
-                    count = 1,
+                    count = playInc,
                     durationMs = entryDur,
-                    distinctTracks = hashSetOf(trackKey),
+                    distinctTracks = if (playInc > 0) hashSetOf(trackKey) else hashSetOf(),
                     lastTs = entryTs
                 )
             } else {
-                aAcc.count += 1
+                aAcc.count += playInc
                 aAcc.durationMs += entryDur
-                aAcc.distinctTracks.add(trackKey)
+                if (playInc > 0) aAcc.distinctTracks.add(trackKey)
                 if (entryTs > aAcc.lastTs) aAcc.lastTs = entryTs
             }
         }
 
-        val tracksOut = trackMap.values.map { acc ->
+        val tracksOut = trackMap.values.filter { it.count > 0 }.map { acc ->
             acc.template.copy(
                 playCount = acc.count,
                 totalDurationMs = acc.durationMs,
@@ -1607,7 +1957,7 @@ class MainActivity : AppCompatActivity() {
             )
         }
 
-        val artistsOut = artistMap.values.map { acc ->
+        val artistsOut = artistMap.values.filter { it.count > 0 }.map { acc ->
             ArtistStat(
                 artist = acc.displayName,
                 totalPlays = acc.count,
@@ -1627,7 +1977,7 @@ class MainActivity : AppCompatActivity() {
             return
         }
         binding.cardHeroTopTrack.isVisible = true
-        binding.tvHeroBadge.text = if (byDuration) "MORCEAU #1 • DURÉE" else "MORCEAU #1 • ÉCOUTES"
+        binding.tvHeroBadge.text = if (byDuration) AppLocale.tr("TRACK #1 • DURATION", "MORCEAU #1 • DURÉE", "ТРЕК #1 • ДЛИТЕЛЬНОСТЬ") else AppLocale.tr("TRACK #1 • PLAYS", "MORCEAU #1 • ÉCOUTES", "ТРЕК #1 • ПРОСЛУШИВАНИЯ")
         binding.tvHeroTrackTitle.text = topTrack.title
         binding.tvHeroTrackArtist.text = topTrack.artist
         binding.tvHeroTrackStats.text =
@@ -1689,15 +2039,15 @@ class MainActivity : AppCompatActivity() {
         binding.tvRankingsEmpty.isVisible = isEmpty
         if (isEmpty) {
             binding.tvRankingsEmpty.text = when {
-                hasQuery && hasAnyData -> "Aucun résultat pour cette recherche."
-                sinceTimestampFlow.value > earliestDayStartMs -> "Aucune écoute enregistrée depuis cette date."
-                else -> "Aucune écoute enregistrée pour le moment."
+                hasQuery && hasAnyData -> AppLocale.tr("No results for this search.", "Aucun résultat pour cette recherche.", "По этому запросу ничего не найдено.")
+                sinceTimestampFlow.value > earliestDayStartMs -> AppLocale.tr("No plays recorded since this date.", "Aucune écoute enregistrée depuis cette date.", "С этой даты прослушиваний не записано.")
+                else -> AppLocale.tr("No plays recorded yet.", "Aucune écoute enregistrée pour le moment.", "Прослушиваний пока не записано.")
             }
         }
     }
 
     private fun renderTopArtists(artists: List<ArtistStat>, byDuration: Boolean) {
-        binding.tvTopArtistsTitle.text = "Top $quickTopLimit Artistes"
+        binding.tvTopArtistsTitle.text = AppLocale.tr("Top $quickTopLimit Artists", "Top $quickTopLimit Artistes", "Топ-$quickTopLimit исполнителей")
 
         if (artists.isEmpty()) {
             binding.tvTopArtistsEmpty.isVisible = true
@@ -1794,7 +2144,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun formatPlays(count: Int): String {
-        return if (count <= 1) "$count écoute" else "$count écoutes"
+        return if (AppLocale.isRussian()) "$count ${AppLocale.pluralRu(count, "прослушивание", "прослушивания", "прослушиваний")}" else if (count <= 1) AppLocale.tr("$count play", "$count écoute") else AppLocale.tr("$count plays", "$count écoutes")
     }
 
     private fun exportDatabaseToUri(uri: Uri) {
@@ -1806,19 +2156,19 @@ class MainActivity : AppCompatActivity() {
                 withContext(Dispatchers.IO) {
                     contentResolver.openOutputStream(uri)?.bufferedWriter()?.use { writer ->
                         writer.write(json)
-                    } ?: error("Impossible d'ouvrir le fichier en écriture.")
+                    } ?: error(AppLocale.tr("Unable to open file for writing.", "Impossible d'ouvrir le fichier en écriture.", "Не удалось открыть файл для записи."))
                 }
                 tracks.size
             }.onSuccess { exportedCount ->
                 Toast.makeText(
                     this@MainActivity,
-                    "Export réussi : $exportedCount titre(s) sauvegardé(s).",
+                    AppLocale.tr("Export successful: $exportedCount track(s) saved.", "Export réussi : $exportedCount titre(s) sauvegardé(s).", "Экспорт завершён: сохранено треков — $exportedCount."),
                     Toast.LENGTH_LONG
                 ).show()
             }.onFailure { error ->
                 Toast.makeText(
                     this@MainActivity,
-                    "Échec de l'export : ${error.localizedMessage}",
+                    AppLocale.tr("Export failed: ${error.localizedMessage}", "Échec de l'export : ${error.localizedMessage}", "Ошибка экспорта: ${error.localizedMessage}"),
                     Toast.LENGTH_LONG
                 ).show()
             }
@@ -1827,15 +2177,15 @@ class MainActivity : AppCompatActivity() {
 
     private fun promptImportMode(uri: Uri) {
         MaterialAlertDialogBuilder(this)
-            .setTitle("Importer une sauvegarde JSON")
-            .setMessage("Voulez-vous fusionner cette sauvegarde avec vos statistiques actuelles ou remplacer toute la base ?")
-            .setPositiveButton("Fusionner") { _, _ ->
+            .setTitle(AppLocale.tr("Import JSON backup", "Importer une sauvegarde JSON", "Импорт резервной копии JSON"))
+            .setMessage(AppLocale.tr("Do you want to merge this backup with your current stats or replace the entire database?", "Voulez-vous fusionner cette sauvegarde avec vos statistiques actuelles ou remplacer toute la base ?", "Объединить эту резервную копию с текущей статистикой или полностью заменить базу данных?"))
+            .setPositiveButton(AppLocale.tr("Merge", "Fusionner", "Объединить")) { _, _ ->
                 importDatabaseFromUri(uri, replaceExisting = false)
             }
-            .setNegativeButton("Remplacer") { _, _ ->
+            .setNegativeButton(AppLocale.tr("Replace", "Remplacer", "Заменить")) { _, _ ->
                 importDatabaseFromUri(uri, replaceExisting = true)
             }
-            .setNeutralButton("Annuler", null)
+            .setNeutralButton(AppLocale.tr("Cancel", "Annuler", "Отмена"), null)
             .show()
     }
 
@@ -1844,23 +2194,24 @@ class MainActivity : AppCompatActivity() {
             runCatching {
                 val rawJson = withContext(Dispatchers.IO) {
                     contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
-                        ?: error("Impossible de lire le fichier sélectionné.")
+                        ?: error(AppLocale.tr("Unable to read the selected file.", "Impossible de lire le fichier sélectionné.", "Не удалось прочитать выбранный файл."))
                 }
                 val parsed = JsonBackupManager.deserialize(rawJson)
                 withContext(Dispatchers.IO) {
                     trackDao.importBackup(parsed.tracks, parsed.history, replaceExisting)
                 }
             }.onSuccess { count ->
+                initSinceDate()
                 refreshWrappedArchive()
                 Toast.makeText(
                     this@MainActivity,
-                    "Import terminé : $count entrée(s) importée(s).",
+                    AppLocale.tr("Import complete: $count entry(ies) imported.", "Import terminé : $count entrée(s) importée(s).", "Импорт завершён: импортировано записей — $count."),
                     Toast.LENGTH_LONG
                 ).show()
             }.onFailure { error ->
                 Toast.makeText(
                     this@MainActivity,
-                    "Fichier JSON invalide : ${error.localizedMessage}",
+                    AppLocale.tr("Invalid JSON file: ${error.localizedMessage}", "Fichier JSON invalide : ${error.localizedMessage}", "Некорректный файл JSON: ${error.localizedMessage}"),
                     Toast.LENGTH_LONG
                 ).show()
             }
@@ -1879,6 +2230,7 @@ class MainActivity : AppCompatActivity() {
         private const val SECTION_HOME = 0
         private const val SECTION_RANKINGS = 1
         private const val SECTION_WRAPPED = 2
+        private const val SECTION_MAP = 3
         private const val SUBTAB_TRACKS = 0
         private const val SUBTAB_ARTISTS = 1
         private const val SORT_PLAYS = 0
@@ -1886,6 +2238,403 @@ class MainActivity : AppCompatActivity() {
         private const val KEY_SINCE_TIMESTAMP = "since_timestamp_ms"
         private const val KEY_DURATION_IN_MINUTES = "duration_in_minutes"
         private const val KEY_QUICK_TOP_LIMIT = "quick_top_limit"
+    }
+
+    private fun initOsmdroidConfiguration() {
+        val baseDir = File(cacheDir, "osmdroid")
+        val prefsOsm = getSharedPreferences("osmdroid_prefs", Context.MODE_PRIVATE)
+        if (!prefsOsm.getBoolean("v3_headers_cache_purged", false)) {
+            runCatching { baseDir.deleteRecursively() }
+            runCatching { getExternalFilesDir(null)?.let { File(it, "osmdroid").deleteRecursively() } }
+            prefsOsm.edit().putBoolean("v3_headers_cache_purged", true).apply()
+        }
+        Configuration.getInstance().apply {
+            load(applicationContext, prefsOsm)
+            userAgentValue = "AIMPWrapped/1.0 (Android; MusicMap)"
+            additionalHttpRequestProperties["Referer"] = "https://aimpwrapped.app/"
+            additionalHttpRequestProperties["X-Requested-With"] = "com.example.aimpwrapped"
+            osmdroidBasePath = baseDir
+            osmdroidTileCache = File(baseDir, "tiles")
+        }
+    }
+
+    private fun setupMusicMap() {
+        val darkSlateMatrix = ColorMatrix(
+            floatArrayOf(
+                 0.0f,  0.0f, -1.0f, 0.0f, 255f,
+                 0.0f, -1.0f,  0.0f, 0.0f, 255f,
+                -1.0f,  0.0f,  0.0f, 0.0f, 255f,
+                 0.0f,  0.0f,  0.0f, 1.0f,   0f
+            )
+        )
+        binding.osmMapView.apply {
+            setTileSource(
+                XYTileSource(
+                    "OSM_Dark_v3",
+                    1,
+                    19,
+                    256,
+                    ".png",
+                    arrayOf("https://tile.openstreetmap.org/")
+                )
+            )
+            overlayManager.tilesOverlay.apply {
+                setColorFilter(ColorMatrixColorFilter(darkSlateMatrix))
+                loadingBackgroundColor = Color.parseColor("#12141C")
+                loadingLineColor = Color.parseColor("#1F2330")
+            }
+            setMultiTouchControls(true)
+            setTilesScaledToDpi(true)
+            isHorizontalMapRepetitionEnabled = false
+            isVerticalMapRepetitionEnabled = false
+            minZoomLevel = 2.5
+            maxZoomLevel = 19.0
+            zoomController.setVisibility(CustomZoomButtonsController.Visibility.NEVER)
+            controller.setZoom(6.0)
+            controller.setCenter(GeoPoint(48.8566, 2.3522))
+            addMapListener(object : MapListener {
+                override fun onScroll(event: ScrollEvent?): Boolean {
+                    if (mainSectionFlow.value == SECTION_MAP && lastRenderedMapZoom < 0.0) {
+                        renderClustersOnMap(debounceMs = 0L)
+                    }
+                    return false
+                }
+
+                override fun onZoom(event: ZoomEvent?): Boolean {
+                    if (mainSectionFlow.value == SECTION_MAP) {
+                        val currentZoom = zoomLevelDouble
+                        if (lastRenderedMapZoom < 0.0 || abs(currentZoom - lastRenderedMapZoom) >= 0.35) {
+                            renderClustersOnMap(debounceMs = 110L)
+                        }
+                    }
+                    return false
+                }
+            })
+        }
+
+        binding.btnEnableMapLocation.setOnClickListener {
+            requestForegroundLocationPermission()
+        }
+
+        binding.btnMapRecenter.setOnClickListener {
+            if (!LocationCaptureHelper.hasAnyLocationPermission(this)) {
+                requestForegroundLocationPermission()
+            } else {
+                centerMapOnBestAvailablePoint(animate = true)
+            }
+        }
+
+        binding.btnMapFilterTrack.setOnClickListener {
+            openMapTrackFilterDialog()
+        }
+
+        binding.btnMapClearFilter.setOnClickListener {
+            mapFilterTrackKey = null
+            binding.btnMapFilterTrack.text = getString(R.string.map_filter_all)
+            binding.btnMapClearFilter.isVisible = false
+            selectedMapCluster = null
+            renderClustersOnMap(debounceMs = 0L)
+        }
+
+        binding.btnCloseMapCluster.setOnClickListener {
+            selectedMapCluster = null
+            updateMapBottomCard()
+        }
+    }
+
+    private fun requestForegroundLocationPermission() {
+        requestLocationPermissionsLauncher.launch(
+            arrayOf(
+                Manifest.permission.ACCESS_FINE_LOCATION,
+                Manifest.permission.ACCESS_COARSE_LOCATION
+            )
+        )
+    }
+
+    private fun promptBackgroundLocationPermission() {
+        MaterialAlertDialogBuilder(this)
+            .setTitle(AppLocale.tr("Background location", "Localisation en arrière-plan", "Геолокация в фоне"))
+            .setMessage(
+                AppLocale.tr(
+                    "To pin your songs even when your phone is locked in your pocket, select \"Allow all the time\" in Location permissions.",
+                    "Pour épingler vos musiques même lorsque le téléphone est verrouillé dans votre poche, choisissez « Toujours autoriser » dans les autorisations de localisation.",
+                    "Чтобы отмечать треки даже при заблокированном экране, выберите «Разрешить в любом режиме» в настройках геолокации."
+                )
+            )
+            .setPositiveButton(AppLocale.tr("Open settings", "Ouvrir les réglages", "Открыть настройки")) { _, _ ->
+                val intent = Intent(
+                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.parse("package:$packageName")
+                )
+                startActivity(intent)
+            }
+            .setNegativeButton(AppLocale.tr("Later", "Plus tard", "Позже"), null)
+            .show()
+    }
+
+    private fun updateMapLocationBanner() {
+        val hasPerm = LocationCaptureHelper.hasAnyLocationPermission(this)
+        binding.cardMapLocationBanner.isVisible = !hasPerm
+    }
+
+    private fun refreshLocationProtectionUi(sheetBinding: DialogSettingsBackupBinding) {
+        val hasPerm = LocationCaptureHelper.hasAnyLocationPermission(this)
+        val hasBg = LocationCaptureHelper.hasBackgroundLocationPermission(this)
+        val enabled = LocationCaptureHelper.isLocationTrackingEnabled(this)
+
+        sheetBinding.tvSheetLocationStatus.text = when {
+            !hasPerm -> AppLocale.tr(
+                "• GPS: permission not granted",
+                "• GPS : autorisation non accordée",
+                "• GPS: разрешение не предоставлено"
+            )
+            !enabled -> AppLocale.tr(
+                "• GPS: paused by user",
+                "• GPS : désactivé manuellement",
+                "• GPS: отключено пользователем"
+            )
+            hasBg -> AppLocale.tr(
+                "• GPS: active (foreground & background)",
+                "• GPS : actif (premier plan et arrière-plan)",
+                "• GPS: активно (в приложении и в фоне)"
+            )
+            else -> AppLocale.tr(
+                "• GPS: active while app is open (grant \"Allow all the time\" for screen-off tracking)",
+                "• GPS : actif app ouverte (activez « Toujours autoriser » pour l'écran verrouillé)",
+                "• GPS: активно при открытом приложении (включите «Разрешить всегда» для фона)"
+            )
+        }
+
+        sheetBinding.btnSheetLocationPerm.text = when {
+            !hasPerm -> getString(R.string.btn_enable)
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && !hasBg -> getString(R.string.btn_map_background_perm)
+            enabled -> AppLocale.tr("Pause GPS tracking", "Mettre en pause le GPS", "Приостановить GPS")
+            else -> AppLocale.tr("Resume GPS tracking", "Réactiver le GPS", "Возобновить GPS")
+        }
+    }
+
+    private fun reloadMapMemories(autoCenter: Boolean) {
+        lifecycleScope.launch {
+            val entries = withContext(Dispatchers.IO) { trackDao.getGeolocatedHistoryOnce() }
+            allGeolocatedEntries = entries
+            if (autoCenter && entries.isNotEmpty()) {
+                centerMapOnBestAvailablePoint(animate = false)
+                mapHasCenteredInitially = true
+            } else if (autoCenter) {
+                centerMapOnBestAvailablePoint(animate = false)
+            }
+            renderClustersOnMap(debounceMs = 0L)
+        }
+    }
+
+    private fun centerMapOnBestAvailablePoint(animate: Boolean) {
+        val filtered = getFilteredMapEntries()
+        if (filtered.size >= 2) {
+            var minLat = 90.0
+            var maxLat = -90.0
+            var minLon = 180.0
+            var maxLon = -180.0
+            for (e in filtered) {
+                val lat = e.latitude ?: continue
+                val lon = e.longitude ?: continue
+                if (lat < minLat) minLat = lat
+                if (lat > maxLat) maxLat = lat
+                if (lon < minLon) minLon = lon
+                if (lon > maxLon) maxLon = lon
+            }
+            if (maxLat - minLat > 0.01 || maxLon - minLon > 0.01) {
+                val box = BoundingBox(maxLat + 0.15, maxLon + 0.15, minLat - 0.15, minLon - 0.15)
+                val mapView = binding.osmMapView
+                if (mapView.width > 0 && mapView.height > 0) {
+                    mapView.zoomToBoundingBox(box, animate)
+                } else {
+                    mapView.post {
+                        if (mapView.width > 0 && mapView.height > 0) {
+                            mapView.zoomToBoundingBox(box, false)
+                        }
+                    }
+                }
+                return
+            }
+        }
+
+        val single = filtered.firstOrNull()
+        if (single?.latitude != null && single.longitude != null) {
+            val gp = GeoPoint(single.latitude, single.longitude)
+            if (animate) {
+                binding.osmMapView.controller.animateTo(gp, 13.0, 600L)
+            } else {
+                binding.osmMapView.controller.setZoom(13.0)
+                binding.osmMapView.controller.setCenter(gp)
+            }
+            return
+        }
+
+        val lastLoc = LocationCaptureHelper.getQuickLastKnownLocation(this)
+        if (lastLoc != null) {
+            val gp = GeoPoint(lastLoc.latitude, lastLoc.longitude)
+            if (animate) {
+                binding.osmMapView.controller.animateTo(gp, 13.0, 600L)
+            } else {
+                binding.osmMapView.controller.setZoom(13.0)
+                binding.osmMapView.controller.setCenter(gp)
+            }
+        }
+    }
+
+    private fun getFilteredMapEntries(): List<PlayLogEntry> {
+        val key = mapFilterTrackKey ?: return allGeolocatedEntries
+        return allGeolocatedEntries.filter {
+            "${AppDatabase.sanitizeArtist(it.artist).lowercase()}|${it.title.trim().lowercase()}" == key
+        }
+    }
+
+    private fun renderClustersOnMap(debounceMs: Long = 0L) {
+        val entries = getFilteredMapEntries()
+        updateMapBottomCard()
+
+        mapRenderJob?.cancel()
+        mapRenderJob = lifecycleScope.launch {
+            if (debounceMs > 0L) {
+                delay(debounceMs)
+            }
+            lastRenderedMapZoom = binding.osmMapView.zoomLevelDouble
+            val radiusPx = 68f * resources.displayMetrics.density
+            val clusters = MusicMapClusterer.clusterEntries(binding.osmMapView, entries, radiusPx)
+
+            val preparedMarkers = ArrayList<Marker>(clusters.size)
+            for (cluster in clusters) {
+                val pinDrawable = MusicMapPinRenderer.getPinDrawable(
+                    context = this@MainActivity,
+                    title = cluster.topTrackTitle,
+                    artist = cluster.topTrackArtist,
+                    playCount = cluster.totalPlays
+                )
+                val marker = Marker(binding.osmMapView).apply {
+                    position = cluster.center
+                    setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_BOTTOM)
+                    icon = pinDrawable
+                    title = cluster.placeLabel
+                    setOnMarkerClickListener { _, _ ->
+                        selectedMapCluster = cluster
+                        binding.osmMapView.controller.animateTo(cluster.center)
+                        updateMapBottomCard()
+                        true
+                    }
+                }
+                preparedMarkers.add(marker)
+            }
+
+            val tapCloseOverlay = MapEventsOverlay(object : MapEventsReceiver {
+                override fun singleTapConfirmedHelper(p: GeoPoint?): Boolean {
+                    if (selectedMapCluster != null) {
+                        selectedMapCluster = null
+                        updateMapBottomCard()
+                        return true
+                    }
+                    return false
+                }
+
+                override fun longPressHelper(p: GeoPoint?): Boolean = false
+            })
+
+            binding.osmMapView.overlays.clear()
+            binding.osmMapView.overlays.add(tapCloseOverlay)
+            binding.osmMapView.overlays.addAll(preparedMarkers)
+            binding.osmMapView.invalidate()
+        }
+    }
+
+    private fun updateMapBottomCard() {
+        val cluster = selectedMapCluster
+        if (cluster == null) {
+            binding.btnCloseMapCluster.isVisible = false
+            binding.scrollMapClusterTracks.isVisible = false
+            binding.tvMapSheetTitle.text = getString(R.string.map_memories_title)
+            val filtered = getFilteredMapEntries()
+            if (filtered.isEmpty()) {
+                binding.tvMapSheetSubtitle.text = getString(R.string.map_memories_subtitle)
+            } else {
+                val cities = filtered.mapNotNull { it.placeName?.trim()?.takeIf { p -> p.isNotEmpty() } }.toSet().size
+                binding.tvMapSheetSubtitle.text = AppLocale.tr(
+                    "${filtered.size} pinned play(s) across $cities place(s) — tap a cover pin!",
+                    "${filtered.size} écoute(s) épinglée(s) dans $cities lieu(x) — touchez une pochette !",
+                    "Отмечено прослушиваний: ${filtered.size} (мест: $cities) — нажмите на обложку!"
+                )
+            }
+            return
+        }
+
+        binding.btnCloseMapCluster.isVisible = true
+        binding.scrollMapClusterTracks.isVisible = true
+        binding.tvMapSheetTitle.text = cluster.placeLabel
+        binding.tvMapSheetSubtitle.text = AppLocale.tr(
+            "${formatPlays(cluster.totalPlays)} • ${WrappedPeriodCalculator.formatDuration(cluster.totalDurationMs)}",
+            "${formatPlays(cluster.totalPlays)} • ${WrappedPeriodCalculator.formatDuration(cluster.totalDurationMs)}",
+            "${formatPlays(cluster.totalPlays)} • ${WrappedPeriodCalculator.formatDuration(cluster.totalDurationMs)}"
+        )
+
+        binding.containerMapClusterTracks.removeAllViews()
+        val dateFmt = SimpleDateFormat(
+            AppLocale.tr("MMM d, HH:mm", "dd/MM HH:mm", "dd.MM HH:mm"),
+            AppLocale.locale()
+        )
+        cluster.tracks.forEachIndexed { idx, item ->
+            val rowBinding = ItemStoryTrackBinding.inflate(
+                LayoutInflater.from(this),
+                binding.containerMapClusterTracks,
+                false
+            )
+            rowBinding.tvStoryTrackRank.text = "#${idx + 1}"
+            rowBinding.tvStoryTrackName.text = item.title
+            rowBinding.tvStoryTrackArtist.text =
+                "${AppLocale.displayArtist(item.artist)} • ${dateFmt.format(Date(item.lastPlayedAt))}"
+            rowBinding.tvStoryTrackMetric.text = formatPlays(item.playCount)
+            AlbumArtStorage.bindTrackArt(rowBinding.ivStoryTrackArt, item.title, item.artist)
+            rowBinding.root.setOnClickListener {
+                toggleTrackAudioWithFeedback(item.title, item.artist)
+            }
+            binding.containerMapClusterTracks.addView(rowBinding.root)
+        }
+    }
+
+    private fun openMapTrackFilterDialog() {
+        val distinctTracks = allGeolocatedEntries
+            .groupBy { "${AppDatabase.sanitizeArtist(it.artist).lowercase()}|${it.title.trim().lowercase()}" }
+            .map { (key, list) ->
+                val sample = list.first()
+                Triple(key, "${sample.title} — ${AppLocale.displayArtist(sample.artist)} (${list.size})", list.size)
+            }
+            .sortedByDescending { it.third }
+
+        if (distinctTracks.isEmpty()) {
+            Toast.makeText(
+                this,
+                AppLocale.tr("No geolocated plays yet.", "Aucune écoute géolocalisée pour le moment.", "Пока нет прослушиваний с геолокацией."),
+                Toast.LENGTH_SHORT
+            ).show()
+            return
+        }
+
+        val labels = arrayOf(getString(R.string.map_filter_all)) + distinctTracks.map { it.second }.toTypedArray()
+        MaterialAlertDialogBuilder(this)
+            .setTitle(AppLocale.tr("Filter map by track", "Filtrer la carte par morceau", "Фильтр карты по треку"))
+            .setItems(labels) { _, which ->
+                selectedMapCluster = null
+                if (which == 0) {
+                    mapFilterTrackKey = null
+                    binding.btnMapFilterTrack.text = getString(R.string.map_filter_all)
+                    binding.btnMapClearFilter.isVisible = false
+                } else {
+                    val chosen = distinctTracks[which - 1]
+                    mapFilterTrackKey = chosen.first
+                    binding.btnMapFilterTrack.text = chosen.second
+                    binding.btnMapClearFilter.isVisible = true
+                }
+                centerMapOnBestAvailablePoint(animate = true)
+                renderClustersOnMap(debounceMs = 0L)
+            }
+            .show()
     }
 
     private fun purgeZeroByteArtFiles() {

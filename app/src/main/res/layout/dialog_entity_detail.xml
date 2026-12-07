@@ -43,7 +43,7 @@
                     android:id="@+id/ivDetailArt"
                     android:layout_width="match_parent"
                     android:layout_height="match_parent"
-                    android:contentDescription="Pochette"
+                    android:contentDescription="@string/cd_cover"
                     android:scaleType="centerCrop"
                     android:src="@android:drawable/ic_media_play" />
             </com.google.android.material.card.MaterialCardView>
@@ -58,7 +58,7 @@
                     android:id="@+id/tvDetailBadge"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="FICHE ARTISTE"
+                    android:text="@string/badge_artist_detail"
                     android:textColor="@color/wrapped_green"
                     android:textSize="11sp"
                     android:textStyle="bold" />
@@ -70,7 +70,7 @@
                     android:layout_marginTop="2dp"
                     android:ellipsize="end"
                     android:maxLines="2"
-                    android:text="Nom"
+                    android:text="@string/placeholder_name"
                     android:textColor="@color/text_primary"
                     android:textSize="20sp"
                     android:textStyle="bold" />
@@ -82,7 +82,7 @@
                     android:layout_marginTop="2dp"
                     android:ellipsize="end"
                     android:maxLines="1"
-                    android:text="Sous-titre"
+                    android:text="@string/placeholder_subtitle"
                     android:textColor="@color/text_secondary"
                     android:textSize="13sp" />
             </LinearLayout>
@@ -97,7 +97,7 @@
             android:gravity="center"
             android:paddingHorizontal="12dp"
             android:paddingVertical="6dp"
-            android:text="📅 Période"
+            android:text="@string/placeholder_period"
             android:textColor="@color/wrapped_green"
             android:textSize="11sp"
             android:textStyle="bold"
@@ -120,7 +120,7 @@
                 android:backgroundTint="@color/wrapped_green"
                 android:insetTop="0dp"
                 android:insetBottom="0dp"
-                android:text="▶ Écouter #1"
+                android:text="@string/btn_play_top1"
                 android:textColor="@color/bg_primary"
                 android:textSize="12sp"
                 android:textStyle="bold"
@@ -135,7 +135,7 @@
                 android:layout_weight="1"
                 android:insetTop="0dp"
                 android:insetBottom="0dp"
-                android:text="Pochette"
+                android:text="@string/btn_cover"
                 android:textColor="@color/text_primary"
                 android:textSize="12sp"
                 app:cornerRadius="20dp"
@@ -162,7 +162,7 @@
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="Temps cumulé"
+                    android:text="@string/detail_total_time"
                     android:textColor="@color/text_secondary"
                     android:textSize="11sp" />
 
@@ -189,7 +189,7 @@
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="Écoutes totales"
+                    android:text="@string/detail_total_plays"
                     android:textColor="@color/text_secondary"
                     android:textSize="11sp" />
 
@@ -225,7 +225,7 @@
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="Première écoute"
+                    android:text="@string/detail_first_listen"
                     android:textColor="@color/text_secondary"
                     android:textSize="11sp" />
 
@@ -252,7 +252,7 @@
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="Record en 1 jour"
+                    android:text="@string/detail_best_day"
                     android:textColor="@color/text_secondary"
                     android:textSize="11sp" />
 
@@ -289,7 +289,7 @@
                 android:id="@+id/tvDetailTracksHeader"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="MORCEAUX CLASSÉS"
+                android:text="@string/detail_ranked_tracks"
                 android:textColor="@color/text_secondary"
                 android:textSize="11sp"
                 android:textStyle="bold" />
@@ -308,7 +308,7 @@
             android:layout_width="match_parent"
             android:layout_height="42dp"
             android:layout_marginTop="14dp"
-            android:text="Fermer"
+            android:text="@string/btn_close"
             android:textColor="@color/text_secondary"
             android:textSize="13sp" />
     </LinearLayout>

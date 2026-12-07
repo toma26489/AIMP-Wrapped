@@ -49,7 +49,7 @@ class TrackAdapter(
         private val onTrackLongClick: ((TrackEntity) -> Unit)?
     ) : RecyclerView.ViewHolder(binding.root) {
 
-        private val dateFormatter = SimpleDateFormat("d MMM yyyy HH:mm", Locale.FRENCH)
+        private fun getDateFormatter() = SimpleDateFormat("d MMM yyyy HH:mm", com.example.aimpwrapped.AppLocale.locale())
 
         fun bind(item: TrackEntity, rank: Int, sortByDuration: Boolean) {
             binding.tvRank.text = "#$rank"
@@ -69,16 +69,16 @@ class TrackAdapter(
                 true
             }
 
-            val formattedDate = dateFormatter.format(Date(item.lastPlayedAt))
+            val formattedDate = getDateFormatter().format(Date(item.lastPlayedAt))
             val durationStr = WrappedPeriodCalculator.formatDuration(item.totalDurationMs)
-            val playsStr = if (item.playCount <= 1) "${item.playCount} écoute" else "${item.playCount} écoutes"
+            val playsStr = if (com.example.aimpwrapped.AppLocale.isRussian()) "${item.playCount} ${com.example.aimpwrapped.AppLocale.pluralRu(item.playCount, "прослушивание", "прослушивания", "прослушиваний")}" else if (item.playCount <= 1) com.example.aimpwrapped.AppLocale.tr("${item.playCount} play", "${item.playCount} écoute") else com.example.aimpwrapped.AppLocale.tr("${item.playCount} plays", "${item.playCount} écoutes")
 
             if (sortByDuration) {
                 binding.tvPlayCount.text = durationStr
-                binding.tvLastPlayed.text = "$playsStr • Dernière : $formattedDate"
+                binding.tvLastPlayed.text = com.example.aimpwrapped.AppLocale.tr("$playsStr • Last: $formattedDate", "$playsStr • Dernière : $formattedDate", "$playsStr • Посл.: $formattedDate")
             } else {
                 binding.tvPlayCount.text = playsStr
-                binding.tvLastPlayed.text = "$durationStr • Dernière : $formattedDate"
+                binding.tvLastPlayed.text = com.example.aimpwrapped.AppLocale.tr("$durationStr • Last: $formattedDate", "$durationStr • Dernière : $formattedDate", "$durationStr • Посл.: $formattedDate")
             }
         }
     }

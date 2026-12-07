@@ -30,7 +30,7 @@
                 android:background="@drawable/bg_art_placeholder"
                 android:paddingHorizontal="8dp"
                 android:paddingVertical="3dp"
-                android:text="SAISON"
+                android:text="@string/period_badge_season"
                 android:textColor="@color/wrapped_purple"
                 android:textSize="10sp"
                 android:textStyle="bold" />
@@ -40,7 +40,7 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginStart="8dp"
-                android:text="Terminé"
+                android:text="@string/period_status_completed"
                 android:textColor="@color/text_muted"
                 android:textSize="11sp" />
 
@@ -52,7 +52,7 @@
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="Voir le bilan ›"
+                android:text="@string/period_view_summary"
                 android:textColor="@color/wrapped_green"
                 android:textSize="12sp"
                 android:textStyle="bold" />
@@ -124,7 +124,7 @@
                     <TextView
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:text="Artiste #1"
+                        android:text="@string/period_top_artist"
                         android:textColor="@color/text_muted"
                         android:textSize="10sp" />
 
@@ -179,7 +179,7 @@
                     <TextView
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:text="Titre #1"
+                        android:text="@string/period_top_track"
                         android:textColor="@color/text_muted"
                         android:textSize="10sp" />
 

@@ -135,7 +135,7 @@ object StatsDetailAndTrendsHelper {
 
         val (firstLabel, bestVal, bestDate) = computeTimelineStats(matchingLogs, totalPlays, totalDurationMs)
         val trackCount = sortedTracks.size
-        val sub = if (trackCount <= 1) "$trackCount titre écouté" else "$trackCount titres écoutés"
+        val sub = if (com.example.aimpwrapped.AppLocale.isRussian()) "Прослушано треков: $trackCount" else if (trackCount <= 1) com.example.aimpwrapped.AppLocale.tr("$trackCount track played", "$trackCount titre écouté") else com.example.aimpwrapped.AppLocale.tr("$trackCount tracks played", "$trackCount titres écoutés")
 
         return EntityDetailStats(
             title = artistName,
@@ -191,15 +191,15 @@ object StatsDetailAndTrendsHelper {
         fallbackDurationMs: Long
     ): Triple<String, String, String> {
         if (logs.isEmpty()) {
-            val playsStr = if (fallbackPlays <= 1) "$fallbackPlays écoute" else "$fallbackPlays écoutes"
+            val playsStr = if (com.example.aimpwrapped.AppLocale.isRussian()) "$fallbackPlays ${com.example.aimpwrapped.AppLocale.pluralRu(fallbackPlays, "прослушивание", "прослушивания", "прослушиваний")}" else if (fallbackPlays <= 1) com.example.aimpwrapped.AppLocale.tr("$fallbackPlays play", "$fallbackPlays écoute") else com.example.aimpwrapped.AppLocale.tr("$fallbackPlays plays", "$fallbackPlays écoutes")
             return Triple(
                 "—",
                 "$playsStr (${WrappedPeriodCalculator.formatDuration(fallbackDurationMs)})",
-                "Historique détaillé indisponible"
+                com.example.aimpwrapped.AppLocale.tr("Detailed history unavailable", "Historique détaillé indisponible", "Подробная история недоступна")
             )
         }
 
-        val dateFmt = SimpleDateFormat("d MMM yyyy", Locale.FRENCH)
+        val dateFmt = SimpleDateFormat("d MMM yyyy", com.example.aimpwrapped.AppLocale.locale())
         val dayKeyFmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
 
         var earliestTs = Long.MAX_VALUE
@@ -230,11 +230,11 @@ object StatsDetailAndTrendsHelper {
 
         return if (bestDay != null) {
             val effectivePlays = if (bestDay.plays > 0) bestDay.plays else 1
-            val playsStr = if (effectivePlays <= 1) "$effectivePlays écoute" else "$effectivePlays écoutes"
+            val playsStr = if (com.example.aimpwrapped.AppLocale.isRussian()) "$effectivePlays ${com.example.aimpwrapped.AppLocale.pluralRu(effectivePlays, "прослушивание", "прослушивания", "прослушиваний")}" else if (effectivePlays <= 1) com.example.aimpwrapped.AppLocale.tr("$effectivePlays play", "$effectivePlays écoute") else com.example.aimpwrapped.AppLocale.tr("$effectivePlays plays", "$effectivePlays écoutes")
             Triple(
                 firstLabel,
                 "$playsStr • ${WrappedPeriodCalculator.formatDuration(bestDay.durationMs)}",
-                "le ${dateFmt.format(Date(bestDay.sampleTs))}"
+                com.example.aimpwrapped.AppLocale.tr("on ${dateFmt.format(Date(bestDay.sampleTs))}", "le ${dateFmt.format(Date(bestDay.sampleTs))}", "${dateFmt.format(Date(bestDay.sampleTs))}")
             )
         } else {
             Triple(firstLabel, "—", "")
@@ -251,9 +251,9 @@ object StatsDetailAndTrendsHelper {
         for ((category, group) in byCategory) {
             val chronological = group.sortedBy { it.range.startMs }
             val suffix = when (category) {
-                PeriodCategory.MONTH -> "vs mois préc."
-                PeriodCategory.SEASON -> "vs saison préc."
-                PeriodCategory.YEAR -> "vs année préc."
+                PeriodCategory.MONTH -> com.example.aimpwrapped.AppLocale.tr("vs prev. month", "vs mois préc.", "к пред. месяцу")
+                PeriodCategory.SEASON -> com.example.aimpwrapped.AppLocale.tr("vs prev. season", "vs saison préc.", "к пред. сезону")
+                PeriodCategory.YEAR -> com.example.aimpwrapped.AppLocale.tr("vs prev. year", "vs année préc.", "к пред. году")
             }
 
             for (i in chronological.indices) {
@@ -264,7 +264,7 @@ object StatsDetailAndTrendsHelper {
 
                 if (prev == null || prev.summary.totalPlays == 0) {
                     result[current.range.key] = PeriodTrendInfo(
-                        badgeText = "★ Nouveau",
+                        badgeText = com.example.aimpwrapped.AppLocale.tr("★ New", "★ Nouveau", "★ Новое"),
                         isPositive = true,
                         isNeutral = false,
                         artistRankDeltas = emptyMap(),
@@ -293,7 +293,7 @@ object StatsDetailAndTrendsHelper {
                 val (badge, pos, neu) = when {
                     pct > 0 -> Triple("↗ +$pct % $suffix", true, false)
                     pct < 0 -> Triple("↘ $pct % $suffix", false, false)
-                    else -> Triple("→ Stable $suffix", false, true)
+                    else -> Triple("→ ${com.example.aimpwrapped.AppLocale.tr("Stable", "Stable", "Стабильно")} $suffix", false, true)
                 }
 
                 val prevArtistsOrdered = if (sortByDuration) {
@@ -323,7 +323,7 @@ object StatsDetailAndTrendsHelper {
                     val curRank = idx + 1
                     val oldRank = prevArtistRankMap[key]
                     artistDeltas[key] = when {
-                        oldRank == null -> "★ Nouv."
+                        oldRank == null -> com.example.aimpwrapped.AppLocale.tr("★ New", "★ Nouv.", "★ Нов.")
                         oldRank > curRank -> "▲ +${oldRank - curRank}"
                         oldRank < curRank -> "▼ -${curRank - oldRank}"
                         else -> "="
@@ -358,7 +358,7 @@ object StatsDetailAndTrendsHelper {
                     val curRank = idx + 1
                     val oldRank = prevTrackRankMap[tKey]
                     trackDeltas[tKey] = when {
-                        oldRank == null -> "★ Nouv."
+                        oldRank == null -> com.example.aimpwrapped.AppLocale.tr("★ New", "★ Nouv.", "★ Нов.")
                         oldRank > curRank -> "▲ +${oldRank - curRank}"
                         oldRank < curRank -> "▼ -${curRank - oldRank}"
                         else -> "="

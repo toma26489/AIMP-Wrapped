@@ -6,7 +6,10 @@ data class PlayLogEntry(
     val artist: String,
     val durationMs: Long,
     val playedAt: Long,
-    val isPlay: Int = 1
+    val isPlay: Int = 1,
+    val latitude: Double? = null,
+    val longitude: Double? = null,
+    val placeName: String? = null
 )
 
 data class ListeningStatsSince(

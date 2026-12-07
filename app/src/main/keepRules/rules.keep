@@ -10,3 +10,7 @@
 #-keepclassmembers class fqcn.of.javascript.interface.for.webview {
 #   public *;
 #}
+
+# OpenStreetMap (osmdroid)
+-keep class org.osmdroid.** { *; }
+-dontwarn org.osmdroid.**

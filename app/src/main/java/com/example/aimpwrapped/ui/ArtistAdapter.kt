@@ -54,9 +54,9 @@ class ArtistAdapter(
                 true
             }
 
-            val trackLabel = if (item.trackCount <= 1) "${item.trackCount} titre ›" else "${item.trackCount} titres ›"
+            val trackLabel = if (com.example.aimpwrapped.AppLocale.isRussian()) "${item.trackCount} ${com.example.aimpwrapped.AppLocale.pluralRu(item.trackCount, "трек", "трека", "треков")} ›" else if (item.trackCount <= 1) com.example.aimpwrapped.AppLocale.tr("${item.trackCount} track ›", "${item.trackCount} titre ›") else com.example.aimpwrapped.AppLocale.tr("${item.trackCount} tracks ›", "${item.trackCount} titres ›")
             val durationStr = WrappedPeriodCalculator.formatDuration(item.totalDurationMs)
-            val playsStr = if (item.totalPlays <= 1) "${item.totalPlays} écoute" else "${item.totalPlays} écoutes"
+            val playsStr = if (com.example.aimpwrapped.AppLocale.isRussian()) "${item.totalPlays} ${com.example.aimpwrapped.AppLocale.pluralRu(item.totalPlays, "прослушивание", "прослушивания", "прослушиваний")}" else if (item.totalPlays <= 1) com.example.aimpwrapped.AppLocale.tr("${item.totalPlays} play", "${item.totalPlays} écoute") else com.example.aimpwrapped.AppLocale.tr("${item.totalPlays} plays", "${item.totalPlays} écoutes")
 
             if (sortByDuration) {
                 binding.tvArtistTotalPlays.text = durationStr

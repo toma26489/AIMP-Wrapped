@@ -7,7 +7,6 @@ import android.graphics.Canvas
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
 import android.net.Uri
-import android.os.Build
 import android.util.LruCache
 import android.widget.ImageView
 import com.example.aimpwrapped.data.AppDatabase
@@ -63,8 +62,9 @@ object AlbumArtStorage {
                 if (!hasCachedTrackArt(appContext, track.title, track.artist)) {
                     val bmp = LocalAudioArtResolver.findCoverForTrack(appContext, track.title, track.artist)
                     if (bmp != null) {
-                        saveAlbumArtSync(appContext, track.title, track.artist, bmp)
-                        updatedAny = true
+                        if (saveAlbumArtSync(appContext, track.title, track.artist, bmp)) {
+                            updatedAny = true
+                        }
                     }
                 }
             }
@@ -79,13 +79,7 @@ object AlbumArtStorage {
             return null
         }
         return runCatching {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
-                source.config == Bitmap.Config.HARDWARE
-            ) {
-                source.copy(Bitmap.Config.ARGB_8888, false)
-            } else {
-                source.copy(Bitmap.Config.ARGB_8888, false)
-            }
+            source.copy(Bitmap.Config.ARGB_8888, false)
         }.getOrNull()
     }
 
@@ -133,31 +127,37 @@ object AlbumArtStorage {
 
             val artistKey = "artist_${sha256Short(cleanArtist.lowercase())}"
             val artistFile = File(dir, "$artistKey.jpg")
-            writeJpeg(scaled, artistFile)
-            memoryCache.put(artistKey, scaled)
+            if (!artistFile.exists() || artistFile.length() == 0L) {
+                writeJpeg(scaled, artistFile)
+                memoryCache.put(artistKey, scaled)
+            }
             true
         }.getOrDefault(false)
     }
 
     fun saveArtistArtOnly(context: Context, artist: String, bitmap: Bitmap) {
-        val cleanArtist = AppDatabase.sanitizeArtist(artist)
-        val safeBitmap = toSoftwareBitmap(bitmap) ?: return
         val appContext = context.applicationContext
-
         ioScope.launch {
-            runCatching {
-                val scaled = scaleDownBitmap(safeBitmap, 320)
-                val dir = File(appContext.filesDir, "album_art").apply {
-                    if (!exists()) mkdirs()
-                }
-                val artistKey = "artist_${sha256Short(cleanArtist.lowercase())}"
-                val artistFile = File(dir, "$artistKey.jpg")
-                writeJpeg(scaled, artistFile)
-                memoryCache.put(artistKey, scaled)
-
+            if (saveArtistArtOnlySync(appContext, artist, bitmap)) {
                 artUpdatedFlow.update { it + 1 }
             }
         }
+    }
+
+    fun saveArtistArtOnlySync(context: Context, artist: String, bitmap: Bitmap): Boolean {
+        val cleanArtist = AppDatabase.sanitizeArtist(artist)
+        val safeBitmap = toSoftwareBitmap(bitmap) ?: return false
+        return runCatching {
+            val scaled = scaleDownBitmap(safeBitmap, 320)
+            val dir = File(context.filesDir, "album_art").apply {
+                if (!exists()) mkdirs()
+            }
+            val artistKey = "artist_${sha256Short(cleanArtist.lowercase())}"
+            val artistFile = File(dir, "$artistKey.jpg")
+            writeJpeg(scaled, artistFile)
+            memoryCache.put(artistKey, scaled)
+            true
+        }.getOrDefault(false)
     }
 
     suspend fun saveCustomArtFromUri(
@@ -167,16 +167,30 @@ object AlbumArtStorage {
         uri: Uri
     ): Boolean = withContext(Dispatchers.IO) {
         runCatching {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            context.contentResolver.openInputStream(uri)?.use { stream ->
+                BitmapFactory.decodeStream(stream, null, bounds)
+            }
+            val maxDim = maxOf(bounds.outWidth, bounds.outHeight)
+            var sampleSize = 1
+            while (maxDim / sampleSize > 640) {
+                sampleSize *= 2
+            }
+
+            val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
             val decoded = context.contentResolver.openInputStream(uri)?.use { stream ->
-                BitmapFactory.decodeStream(stream)
+                BitmapFactory.decodeStream(stream, null, decodeOpts)
             } ?: return@runCatching false
 
-            if (!title.isNullOrBlank()) {
-                saveAlbumArt(context, title, artist, decoded)
+            val saved = if (!title.isNullOrBlank()) {
+                saveAlbumArtSync(context.applicationContext, title, artist, decoded)
             } else {
-                saveArtistArtOnly(context, artist, decoded)
+                saveArtistArtOnlySync(context.applicationContext, artist, decoded)
             }
-            true
+            if (saved) {
+                artUpdatedFlow.update { it + 1 }
+            }
+            saved
         }.getOrDefault(false)
     }
 
@@ -184,31 +198,28 @@ object AlbumArtStorage {
         context: Context,
         title: String?,
         artist: String,
-        bitmap: android.graphics.Bitmap
+        bitmap: Bitmap
     ): Boolean = withContext(Dispatchers.IO) {
         runCatching {
-            val decoded = bitmap ?: return@runCatching false
-
-            if (!title.isNullOrBlank()) {
-                saveAlbumArt(context, title, artist, decoded)
+            val saved = if (!title.isNullOrBlank()) {
+                saveAlbumArtSync(context.applicationContext, title, artist, bitmap)
             } else {
-                saveArtistArtOnly(context, artist, decoded)
+                saveArtistArtOnlySync(context.applicationContext, artist, bitmap)
             }
-            true
+            if (saved) {
+                artUpdatedFlow.update { it + 1 }
+            }
+            saved
         }.getOrDefault(false)
     }
 
-    fun bindTrackArt(imageView: ImageView, title: String, artist: String) {        // fallback_artist_art_applied
-
+    fun bindTrackArt(imageView: ImageView, title: String, artist: String) {
         val cleanTitle = title.trim()
         val cleanArtist = AppDatabase.sanitizeArtist(artist)
         val trackKey = "track_${sha256Short("${cleanArtist.lowercase()}|${cleanTitle.lowercase()}")}"
         val artistKey = "artist_${sha256Short(cleanArtist.lowercase())}"
         bindKeys(imageView, listOf(trackKey, artistKey))
-    
-        if (imageView.tag == null || imageView.tag.toString().contains("default") || imageView.drawable == null) {
-            bindArtistArt(imageView, artist)
-        }}
+    }
 
     fun bindArtistArt(imageView: ImageView, artist: String) {
         val cleanArtist = AppDatabase.sanitizeArtist(artist)
@@ -237,7 +248,7 @@ object AlbumArtStorage {
             var loaded: Bitmap? = null
             for (key in keys) {
                 val file = File(File(appContext.filesDir, "album_art"), "$key.jpg")
-                if (file.exists()) {
+                if (file.exists() && file.length() > 0L) {
                     val bmp = BitmapFactory.decodeFile(file.absolutePath)
                     if (bmp != null) {
                         memoryCache.put(key, bmp)
@@ -287,8 +298,7 @@ object AlbumArtStorage {
         return digest.take(8).joinToString("") { "%02x".format(it) }
     }
 
-
-    suspend fun forceRescanAllTracksArt(context: android.content.Context, tracks: List<com.example.aimpwrapped.data.TrackEntity>) {
+    suspend fun forceRescanAllTracksArt(context: Context, tracks: List<TrackEntity>) {
         memoryCache.evictAll()
         scanAllTracksArt(context, tracks)
     }

@@ -11,8 +11,9 @@ import kotlinx.coroutines.launch
 
 class PlaybackTracker(
     private val scope: CoroutineScope,
-    private val onRecordPlay: (title: String, artist: String) -> Unit,
-    private val onAddListeningTime: (title: String, artist: String, durationMs: Long) -> Unit,
+    private val onRecordPlay: (title: String, artist: String) -> Unit = { _, _ -> },
+    private val onAddListeningTime: (title: String, artist: String, durationMs: Long) -> Unit = { _, _, _ -> },
+    private val onRecordCompletedPlay: ((title: String, artist: String, durationMs: Long) -> Unit)? = null,
     private val resolveTrackDurationMs: (title: String, artist: String) -> Long = { _, _ -> 0L }
 ) {
     private var activeTrackKey: String? = null
@@ -22,10 +23,13 @@ class PlaybackTracker(
 
     private var isCurrentlyPlaying: Boolean = false
     private var hasValidatedCurrentListen: Boolean = false
+    private var alreadyDispatchedDurationMs: Long = 0L
 
     private var lastAccountedRealtimeMs: Long = 0L
     private var currentSessionListenedMs: Long = 0L
+    private var initialPositionMs: Long = 0L
     private var maxReachedPositionMs: Long = 0L
+    private var lastObservedPositionMs: Long = -1L
 
     private var tickerJob: Job? = null
 
@@ -36,7 +40,7 @@ class PlaybackTracker(
         trackDurationMs: Long = 0L
     ) {
         val cleanTitle = title.trim()
-        val cleanArtist = artist.trim().ifEmpty { "Artiste inconnu" }
+        val cleanArtist = AppDatabase.sanitizeArtist(artist)
         if (cleanTitle.isEmpty()) return
 
         val nowRealtime = SystemClock.elapsedRealtime()
@@ -45,12 +49,12 @@ class PlaybackTracker(
         val isPlaying = stateCode == PlaybackState.STATE_PLAYING
         val positionMs = playbackState?.position ?: -1L
 
-        // 1. Changement de morceau : finaliser et valider le morceau précédent s'il a été écouté jusqu'au bout
+        // 1. Changement de morceau : finaliser le morceau précédent et vider le reliquat de durée
         if (activeTrackKey != null && activeTrackKey != newKey) {
             if (isCurrentlyPlaying) {
                 accumulateRealtime(nowRealtime)
             }
-            evaluateAndCommitListenIfComplete()
+            finalizeCurrentSession()
             resetSessionState()
         }
 
@@ -65,8 +69,12 @@ class PlaybackTracker(
                     resolveTrackDurationMs(cleanTitle, cleanArtist)
                 }
                 hasValidatedCurrentListen = false
+                alreadyDispatchedDurationMs = 0L
                 currentSessionListenedMs = 0L
-                maxReachedPositionMs = if (positionMs > 0L) positionMs else 0L
+                val safeStartPos = if (positionMs > 0L) positionMs else 0L
+                initialPositionMs = safeStartPos
+                maxReachedPositionMs = safeStartPos
+                lastObservedPositionMs = positionMs
             } else {
                 if (isCurrentlyPlaying) {
                     accumulateRealtime(nowRealtime)
@@ -77,17 +85,29 @@ class PlaybackTracker(
                     activeTrackDurationMs = trackDurationMs
                 }
 
-                // Détection d'une boucle (Repeat 1) après avoir terminé l'écoute précédente
-                val restartedAfterCompletion = hasValidatedCurrentListen &&
-                    positionMs in 0L..4_999L &&
-                    maxReachedPositionMs >= 30_000L
+                // Détection d'une boucle (Repeat 1) uniquement après avoir dépassé >= 75 % de la piste
+                val nearEndThreshold = if (activeTrackDurationMs > 10_000L) {
+                    (activeTrackDurationMs * 0.75).toLong()
+                } else {
+                    25_000L
+                }
+                val jumpedBackToStart = positionMs in 0L..5_000L &&
+                    maxReachedPositionMs >= nearEndThreshold &&
+                    currentSessionListenedMs >= nearEndThreshold
 
-                if (restartedAfterCompletion) {
+                if (hasValidatedCurrentListen && jumpedBackToStart) {
+                    flushRemainingListeningTime()
                     hasValidatedCurrentListen = false
+                    alreadyDispatchedDurationMs = 0L
                     currentSessionListenedMs = 0L
-                    maxReachedPositionMs = positionMs.coerceAtLeast(0L)
+                    val safePos = positionMs.coerceAtLeast(0L)
+                    initialPositionMs = safePos
+                    maxReachedPositionMs = safePos
                 } else if (positionMs > maxReachedPositionMs) {
                     maxReachedPositionMs = positionMs
+                }
+                if (positionMs >= 0L) {
+                    lastObservedPositionMs = positionMs
                 }
             }
 
@@ -103,7 +123,10 @@ class PlaybackTracker(
             if (positionMs > maxReachedPositionMs) {
                 maxReachedPositionMs = positionMs
             }
-            evaluateAndCommitListenIfComplete()
+            if (positionMs >= 0L) {
+                lastObservedPositionMs = positionMs
+            }
+            finalizeCurrentSession()
             lastAccountedRealtimeMs = 0L
             stopTicker()
         }
@@ -115,7 +138,7 @@ class PlaybackTracker(
             accumulateRealtime(nowRealtime)
             isCurrentlyPlaying = false
         }
-        evaluateAndCommitListenIfComplete()
+        finalizeCurrentSession()
         lastAccountedRealtimeMs = 0L
         stopTicker()
     }
@@ -131,8 +154,11 @@ class PlaybackTracker(
         activeArtist = ""
         activeTrackDurationMs = 0L
         hasValidatedCurrentListen = false
+        alreadyDispatchedDurationMs = 0L
         currentSessionListenedMs = 0L
+        initialPositionMs = 0L
         maxReachedPositionMs = 0L
+        lastObservedPositionMs = -1L
         lastAccountedRealtimeMs = 0L
     }
 
@@ -169,6 +195,15 @@ class PlaybackTracker(
         }
     }
 
+    private fun computeCappedRealDurationMs(): Long {
+        val raw = currentSessionListenedMs.coerceAtLeast(0L)
+        return if (activeTrackDurationMs > 5_000L) {
+            minOf(raw, activeTrackDurationMs)
+        } else {
+            raw
+        }
+    }
+
     private fun evaluateAndCommitListenIfComplete() {
         if (hasValidatedCurrentListen || activeTrackKey == null || activeTitle.isBlank()) return
 
@@ -179,24 +214,50 @@ class PlaybackTracker(
             }
         }
 
-        val effectiveProgressMs = maxOf(currentSessionListenedMs, maxReachedPositionMs)
+        val boundedPositionProgress = minOf(
+            maxReachedPositionMs,
+            initialPositionMs + currentSessionListenedMs + 5_000L
+        )
+        val effectiveProgressMs = maxOf(currentSessionListenedMs, boundedPositionProgress)
 
         if (activeTrackDurationMs > 5_000L) {
-            // Condition d'écoute complète : >= 80 % de la durée réelle du morceau
             val requiredMs = (activeTrackDurationMs * COMPLETION_RATIO).toLong().coerceAtLeast(10_000L)
             if (effectiveProgressMs >= requiredMs) {
                 hasValidatedCurrentListen = true
-                onRecordPlay(activeTitle, activeArtist)
-                // Crédit exact de 100 % de la durée du titre (ex: 3 écoutes × 4 min = 12 min)
-                onAddListeningTime(activeTitle, activeArtist, activeTrackDurationMs)
+                val initialLoggedMs = computeCappedRealDurationMs()
+                alreadyDispatchedDurationMs = initialLoggedMs
+                dispatchCompletedPlay(activeTitle, activeArtist, initialLoggedMs)
             }
+        } else if (effectiveProgressMs >= FALLBACK_COMPLETE_MS) {
+            hasValidatedCurrentListen = true
+            val initialLoggedMs = currentSessionListenedMs.coerceAtLeast(effectiveProgressMs)
+            alreadyDispatchedDurationMs = initialLoggedMs
+            dispatchCompletedPlay(activeTitle, activeArtist, initialLoggedMs)
+        }
+    }
+
+    private fun flushRemainingListeningTime() {
+        if (!hasValidatedCurrentListen || activeTrackKey == null || activeTitle.isBlank()) return
+        val totalCapped = computeCappedRealDurationMs()
+        val extraMs = totalCapped - alreadyDispatchedDurationMs
+        if (extraMs >= 1_000L) {
+            alreadyDispatchedDurationMs = totalCapped
+            onAddListeningTime(activeTitle, activeArtist, extraMs)
+        }
+    }
+
+    private fun finalizeCurrentSession() {
+        evaluateAndCommitListenIfComplete()
+        flushRemainingListeningTime()
+    }
+
+    private fun dispatchCompletedPlay(title: String, artist: String, durationMs: Long) {
+        val combined = onRecordCompletedPlay
+        if (combined != null) {
+            combined(title, artist, durationMs)
         } else {
-            // Repli uniquement si la durée du fichier est totalement introuvable (ex: flux radio)
-            if (effectiveProgressMs >= FALLBACK_COMPLETE_MS) {
-                hasValidatedCurrentListen = true
-                onRecordPlay(activeTitle, activeArtist)
-                onAddListeningTime(activeTitle, activeArtist, effectiveProgressMs)
-            }
+            onRecordPlay(title, artist)
+            onAddListeningTime(title, artist, durationMs)
         }
     }
 

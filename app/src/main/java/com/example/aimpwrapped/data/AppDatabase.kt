@@ -1,5 +1,7 @@
 package com.example.aimpwrapped.data
 
+import com.example.aimpwrapped.AppLocale
+
 import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
@@ -18,7 +20,7 @@ import java.util.Date
 import java.util.Locale
 
 class AppDatabase private constructor(context: Context) :
-    SQLiteOpenHelper(context.applicationContext, "aimp_wrapped.db", null, 4),
+    SQLiteOpenHelper(context.applicationContext, "aimp_wrapped.db", null, 5),
     TrackDao {
 
     private val dbLock = Any()
@@ -76,6 +78,11 @@ class AppDatabase private constructor(context: Context) :
             }
             rebuildTracksFromHistoryLocked(db)
         }
+        if (oldVersion < 5) {
+            runCatching { db.execSQL("ALTER TABLE play_history ADD COLUMN latitude REAL") }
+            runCatching { db.execSQL("ALTER TABLE play_history ADD COLUMN longitude REAL") }
+            runCatching { db.execSQL("ALTER TABLE play_history ADD COLUMN placeName TEXT") }
+        }
     }
 
     private fun createHistoryTable(db: SQLiteDatabase) {
@@ -97,15 +104,29 @@ class AppDatabase private constructor(context: Context) :
 
     fun trackDao(): TrackDao = this
 
-    override suspend fun recordPlay(
+    override suspend fun recordCompletedPlay(
         title: String,
         artist: String,
+        durationMs: Long,
         timestamp: Long
+    ) {
+        recordCompletedPlayWithLocation(title, artist, durationMs, timestamp, null, null, null)
+    }
+
+    override suspend fun recordCompletedPlayWithLocation(
+        title: String,
+        artist: String,
+        durationMs: Long,
+        timestamp: Long,
+        latitude: Double?,
+        longitude: Double?,
+        placeName: String?
     ) {
         withContext(Dispatchers.IO) {
             val cleanTitle = title.trim()
             if (cleanTitle.isEmpty()) return@withContext
             val cleanArtist = sanitizeArtist(artist)
+            val safeDuration = durationMs.coerceAtLeast(0L)
 
             synchronized(dbLock) {
                 val db = writableDatabase
@@ -114,27 +135,34 @@ class AppDatabase private constructor(context: Context) :
                     val logValues = ContentValues().apply {
                         put("title", cleanTitle)
                         put("artist", cleanArtist)
-                        put("durationMs", 0L)
+                        put("durationMs", safeDuration)
                         put("playedAt", timestamp)
                         put("isPlay", 1)
+                        if (latitude != null && longitude != null) {
+                            put("latitude", latitude)
+                            put("longitude", longitude)
+                        }
+                        if (!placeName.isNullOrBlank()) {
+                            put("placeName", placeName.trim())
+                        }
                     }
                     db.insert("play_history", null, logValues)
 
                     val existing = findByTitleAndArtistLocked(db, cleanTitle, cleanArtist)
                     if (existing == null) {
-                        val totalDuration = queryTrackDurationFromHistoryLocked(db, cleanTitle, cleanArtist)
                         val values = ContentValues().apply {
                             put("title", cleanTitle)
                             put("artist", cleanArtist)
                             put("playCount", 1)
                             put("lastPlayedAt", timestamp)
-                            put("totalDurationMs", totalDuration)
+                            put("totalDurationMs", safeDuration)
                         }
                         db.insert("tracks", null, values)
                     } else {
                         val values = ContentValues().apply {
                             put("playCount", existing.playCount + 1)
                             put("lastPlayedAt", maxOf(existing.lastPlayedAt, timestamp))
+                            put("totalDurationMs", existing.totalDurationMs + safeDuration)
                         }
                         db.update("tracks", values, "id = ?", arrayOf(existing.id.toString()))
                     }
@@ -145,6 +173,47 @@ class AppDatabase private constructor(context: Context) :
             }
             changeTrigger.update { it + 1 }
         }
+    }
+
+    override suspend fun getGeolocatedHistoryOnce(): List<PlayLogEntry> =
+        withContext(Dispatchers.IO) {
+            synchronized(dbLock) {
+                val list = ArrayList<PlayLogEntry>()
+                readableDatabase.rawQuery(
+                    """
+                    SELECT id, title, artist, durationMs, playedAt, isPlay, latitude, longitude, placeName
+                    FROM play_history
+                    WHERE isPlay = 1 AND latitude IS NOT NULL AND longitude IS NOT NULL
+                    ORDER BY playedAt DESC, id DESC
+                    """.trimIndent(),
+                    null
+                ).use { cursor ->
+                    while (cursor.moveToNext()) {
+                        list.add(
+                            PlayLogEntry(
+                                id = cursor.getLong(0),
+                                title = cursor.getString(1),
+                                artist = cursor.getString(2),
+                                durationMs = cursor.getLong(3),
+                                playedAt = cursor.getLong(4),
+                                isPlay = cursor.getInt(5),
+                                latitude = if (cursor.isNull(6)) null else cursor.getDouble(6),
+                                longitude = if (cursor.isNull(7)) null else cursor.getDouble(7),
+                                placeName = if (cursor.isNull(8)) null else cursor.getString(8)
+                            )
+                        )
+                    }
+                }
+                list
+            }
+        }
+
+    override suspend fun recordPlay(
+        title: String,
+        artist: String,
+        timestamp: Long
+    ) {
+        recordCompletedPlay(title = title, artist = artist, durationMs = 0L, timestamp = timestamp)
     }
 
     override suspend fun addListeningTime(
@@ -265,8 +334,8 @@ class AppDatabase private constructor(context: Context) :
             if (totalWeight <= 0L) {
                 return@synchronized ListeningHabits(
                     hasData = false,
-                    chronotypeTitle = "En attente d'écoutes",
-                    chronotypeSubtitle = "Écoutez de la musique sur AIMP pour découvrir votre profil.",
+                    chronotypeTitle = AppLocale.tr("Waiting for plays", "En attente d'écoutes", "Ожидание прослушиваний"),
+                    chronotypeSubtitle = AppLocale.tr("Play music on AIMP to discover your profile.", "Écoutez de la musique sur AIMP pour découvrir votre profil.", "Включите музыку в AIMP, чтобы узнать свой профиль."),
                     peakHourLabel = "—",
                     favoriteDayLabel = "—",
                     bestSingleDayLabel = "—",
@@ -277,31 +346,31 @@ class AppDatabase private constructor(context: Context) :
 
             val bestSlot = slotDurations.indices.maxByOrNull { slotDurations[it] } ?: 0
             val slotNames = listOf(
-                "Matinal (06h – 12h)",
-                "Écouteur de l'après-midi (12h – 18h)",
-                "Écouteur en soirée (18h – 23h)",
-                "Écouteur nocturne (23h – 06h)"
+                AppLocale.tr("Morning listener (6 AM – 12 PM)", "Matinal (06h – 12h)", "Утренний слушатель (06:00 – 12:00)"),
+                AppLocale.tr("Afternoon listener (12 PM – 6 PM)", "Écouteur de l'après-midi (12h – 18h)", "Дневной слушатель (12:00 – 18:00)"),
+                AppLocale.tr("Evening listener (6 PM – 11 PM)", "Écouteur en soirée (18h – 23h)", "Вечерний слушатель (18:00 – 23:00)"),
+                AppLocale.tr("Night listener (11 PM – 6 AM)", "Écouteur nocturne (23h – 06h)", "Ночной слушатель (23:00 – 06:00)")
             )
             val bestSlotPct = ((slotDurations[bestSlot] * 100.0) / totalWeight).toInt()
 
             val peakHour = hourDurations.indices.maxByOrNull { hourDurations[it] } ?: 0
             val nextHour = (peakHour + 1) % 24
-            val peakHourLabel = String.format(Locale.FRENCH, "%02dh00 – %02dh00", peakHour, nextHour)
+            val peakHourLabel = if (AppLocale.isFrench()) String.format(Locale.FRENCH, "%02dh00 – %02dh00", peakHour, nextHour) else String.format(Locale.ENGLISH, "%02d:00 – %02d:00", peakHour, nextHour)
 
-            val dayNames = listOf("Lundi", "Mardi", "Mercredi", "Jeudi", "Vendredi", "Samedi", "Dimanche")
+            val dayNames = when (AppLocale.getLanguage()) { AppLocale.LANG_FR -> listOf("Lundi", "Mardi", "Mercredi", "Jeudi", "Vendredi", "Samedi", "Dimanche"); AppLocale.LANG_RU -> listOf("Понедельник", "Вторник", "Среда", "Четверг", "Пятница", "Суббота", "Воскресенье"); else -> listOf("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday") }
             val bestDow = dayOfWeekDurations.indices.maxByOrNull { dayOfWeekDurations[it] } ?: 0
             val bestDowPct = ((dayOfWeekDurations[bestDow] * 100.0) / totalWeight).toInt()
-            val favoriteDayLabel = "${dayNames[bestDow]} ($bestDowPct % de votre écoute)"
+            val favoriteDayLabel = AppLocale.tr("${dayNames[bestDow]} ($bestDowPct% of your listening)", "${dayNames[bestDow]} ($bestDowPct % de votre écoute)", "${dayNames[bestDow]} ($bestDowPct% прослушиваний)")
 
             val bestDayEntry = dailyTotals.values.maxByOrNull { it.first }
             val bestSingleDayLabel = if (bestDayEntry != null) {
-                val dateStr = SimpleDateFormat("dd/MM/yyyy", Locale.FRENCH).format(Date(bestDayEntry.second))
+                val dateStr = SimpleDateFormat(AppLocale.tr("MMM d, yyyy", "dd/MM/yyyy", "dd.MM.yyyy"), AppLocale.locale()).format(Date(bestDayEntry.second))
                 val amountStr = if (hasAnyDuration) {
                     WrappedPeriodCalculator.formatDuration(bestDayEntry.first)
                 } else {
-                    "${bestDayEntry.first} écoute(s)"
+                    AppLocale.tr("${bestDayEntry.first} play(s)", "${bestDayEntry.first} écoute(s)", "${bestDayEntry.first} ${AppLocale.pluralRu(bestDayEntry.first, "прослушивание", "прослушивания", "прослушиваний")}")
                 }
-                "$amountStr le $dateStr"
+                AppLocale.tr("$amountStr on $dateStr", "$amountStr le $dateStr", "$amountStr ($dateStr)")
             } else {
                 "—"
             }
@@ -309,7 +378,7 @@ class AppDatabase private constructor(context: Context) :
             ListeningHabits(
                 hasData = true,
                 chronotypeTitle = "${slotNames[bestSlot]} • $bestSlotPct %",
-                chronotypeSubtitle = "Heure de pointe : $peakHourLabel",
+                chronotypeSubtitle = AppLocale.tr("Peak hour: $peakHourLabel", "Heure de pointe : $peakHourLabel", "Пиковый час: $peakHourLabel"),
                 peakHourLabel = peakHourLabel,
                 favoriteDayLabel = favoriteDayLabel,
                 bestSingleDayLabel = bestSingleDayLabel,
@@ -352,12 +421,12 @@ class AppDatabase private constructor(context: Context) :
             val topTracks = ArrayList<TrackEntity>()
             db.rawQuery(
                 """
-                SELECT title, artist, SUM(isPlay) AS cnt, MAX(playedAt) AS lastTs, SUM(durationMs) AS dur
+                SELECT MIN(title), MIN(artist), SUM(isPlay) AS cnt, MAX(playedAt) AS lastTs, SUM(durationMs) AS dur
                 FROM play_history
                 WHERE playedAt >= ? AND playedAt < ?
-                GROUP BY title, artist
+                GROUP BY LOWER(title), LOWER(artist)
                 HAVING SUM(isPlay) > 0
-                ORDER BY cnt DESC, dur DESC, lastTs DESC, title ASC
+                ORDER BY cnt DESC, dur DESC, lastTs DESC, MIN(title) ASC
                 """.trimIndent(),
                 args
             ).use { cursor ->
@@ -377,16 +446,16 @@ class AppDatabase private constructor(context: Context) :
             val topArtists = ArrayList<ArtistStat>()
             db.rawQuery(
                 """
-                SELECT artist,
+                SELECT MIN(artist),
                        SUM(isPlay) AS totalPlays,
-                       COUNT(DISTINCT CASE WHEN isPlay = 1 THEN title END) AS trackCount,
+                       COUNT(DISTINCT CASE WHEN isPlay = 1 THEN LOWER(title) END) AS trackCount,
                        MAX(playedAt) AS lastTs,
                        SUM(durationMs) AS dur
                 FROM play_history
                 WHERE playedAt >= ? AND playedAt < ?
-                GROUP BY artist
+                GROUP BY LOWER(artist)
                 HAVING SUM(isPlay) > 0
-                ORDER BY totalPlays DESC, dur DESC, artist ASC
+                ORDER BY totalPlays DESC, dur DESC, MIN(artist) ASC
                 """.trimIndent(),
                 args
             ).use { cursor ->
@@ -418,6 +487,31 @@ class AppDatabase private constructor(context: Context) :
     override suspend fun getAllTracksOnce(): List<TrackEntity> =
         withContext(Dispatchers.IO) { queryAllTracks() }
 
+    override suspend fun getRecentPlays(limit: Int): List<PlayLogEntry> =
+        withContext(Dispatchers.IO) {
+            synchronized(dbLock) {
+                val list = ArrayList<PlayLogEntry>()
+                readableDatabase.rawQuery(
+                    "SELECT id, title, artist, durationMs, playedAt, isPlay FROM play_history WHERE isPlay = 1 ORDER BY playedAt DESC, id DESC LIMIT ?",
+                    arrayOf(limit.coerceAtLeast(1).toString())
+                ).use { cursor ->
+                    while (cursor.moveToNext()) {
+                        list.add(
+                            PlayLogEntry(
+                                id = cursor.getLong(0),
+                                title = cursor.getString(1),
+                                artist = cursor.getString(2),
+                                durationMs = cursor.getLong(3),
+                                playedAt = cursor.getLong(4),
+                                isPlay = cursor.getInt(5)
+                            )
+                        )
+                    }
+                }
+                list
+            }
+        }
+
     override suspend fun getAllHistoryOnce(): List<PlayLogEntry> =
         withContext(Dispatchers.IO) {
             synchronized(dbLock) {
@@ -425,6 +519,31 @@ class AppDatabase private constructor(context: Context) :
                 readableDatabase.rawQuery(
                     "SELECT id, title, artist, durationMs, playedAt, isPlay FROM play_history ORDER BY playedAt ASC",
                     null
+                ).use { cursor ->
+                    while (cursor.moveToNext()) {
+                        list.add(
+                            PlayLogEntry(
+                                id = cursor.getLong(0),
+                                title = cursor.getString(1),
+                                artist = cursor.getString(2),
+                                durationMs = cursor.getLong(3),
+                                playedAt = cursor.getLong(4),
+                                isPlay = cursor.getInt(5)
+                            )
+                        )
+                    }
+                }
+                list
+            }
+        }
+
+    override suspend fun getHistorySinceOnce(sinceMs: Long): List<PlayLogEntry> =
+        withContext(Dispatchers.IO) {
+            synchronized(dbLock) {
+                val list = ArrayList<PlayLogEntry>()
+                readableDatabase.rawQuery(
+                    "SELECT id, title, artist, durationMs, playedAt, isPlay FROM play_history WHERE playedAt >= ? ORDER BY playedAt ASC",
+                    arrayOf(sinceMs.toString())
                 ).use { cursor ->
                     while (cursor.moveToNext()) {
                         list.add(
@@ -464,12 +583,27 @@ class AppDatabase private constructor(context: Context) :
                             val cleanTitle = entry.title.trim()
                             if (cleanTitle.isEmpty()) continue
                             val cleanArtist = sanitizeArtist(entry.artist)
+                            val safeDuration = entry.durationMs.coerceAtLeast(0L)
+                            val safeIsPlay = if (entry.isPlay == 0) 0 else 1
+
+                            if (!replaceExisting && historyEntryExistsLocked(
+                                    db = db,
+                                    title = cleanTitle,
+                                    artist = cleanArtist,
+                                    playedAt = entry.playedAt,
+                                    durationMs = safeDuration,
+                                    isPlay = safeIsPlay
+                                )
+                            ) {
+                                continue
+                            }
+
                             val values = ContentValues().apply {
                                 put("title", cleanTitle)
                                 put("artist", cleanArtist)
-                                put("durationMs", entry.durationMs.coerceAtLeast(0L))
+                                put("durationMs", safeDuration)
                                 put("playedAt", entry.playedAt)
-                                put("isPlay", if (entry.isPlay == 0) 0 else 1)
+                                put("isPlay", safeIsPlay)
                             }
                             db.insert("play_history", null, values)
                             importedCount++
@@ -485,17 +619,19 @@ class AppDatabase private constructor(context: Context) :
                             val targetCount = if (existing == null) item.playCount else maxOf(existing.playCount, item.playCount)
                             val addedPlays = if (existing == null) item.playCount else (targetCount - existing.playCount).coerceAtLeast(0)
 
-                            repeat(addedPlays) {
-                                val logValues = ContentValues().apply {
-                                    put("title", cleanTitle)
-                                    put("artist", cleanArtist)
-                                    put("durationMs", 0L)
-                                    put("playedAt", item.lastPlayedAt)
-                                    put("isPlay", 1)
+                            if (addedPlays > 0) {
+                                repeat(addedPlays) {
+                                    val logValues = ContentValues().apply {
+                                        put("title", cleanTitle)
+                                        put("artist", cleanArtist)
+                                        put("durationMs", 0L)
+                                        put("playedAt", item.lastPlayedAt)
+                                        put("isPlay", 1)
+                                    }
+                                    db.insert("play_history", null, logValues)
                                 }
-                                db.insert("play_history", null, logValues)
+                                importedCount++
                             }
-                            importedCount++
                         }
                         rebuildTracksFromHistoryLocked(db)
                     }
@@ -509,30 +645,41 @@ class AppDatabase private constructor(context: Context) :
         }
     }
 
+    private fun historyEntryExistsLocked(
+        db: SQLiteDatabase,
+        title: String,
+        artist: String,
+        playedAt: Long,
+        durationMs: Long,
+        isPlay: Int
+    ): Boolean {
+        db.rawQuery(
+            """
+            SELECT 1 FROM play_history
+            WHERE LOWER(title) = LOWER(?)
+              AND LOWER(artist) = LOWER(?)
+              AND playedAt = ?
+              AND durationMs = ?
+              AND isPlay = ?
+            LIMIT 1
+            """.trimIndent(),
+            arrayOf(title, artist, playedAt.toString(), durationMs.toString(), isPlay.toString())
+        ).use { cursor ->
+            return cursor.moveToFirst()
+        }
+    }
+
     private fun rebuildTracksFromHistoryLocked(db: SQLiteDatabase) {
         db.delete("tracks", null, null)
         db.execSQL(
             """
             INSERT INTO tracks (title, artist, playCount, totalDurationMs, lastPlayedAt)
-            SELECT title, artist, SUM(isPlay), SUM(durationMs), MAX(playedAt)
+            SELECT MIN(title), MIN(artist), SUM(isPlay), SUM(durationMs), MAX(playedAt)
             FROM play_history
-            GROUP BY title, artist
+            GROUP BY LOWER(title), LOWER(artist)
             HAVING SUM(isPlay) > 0
             """.trimIndent()
         )
-    }
-
-    private fun queryTrackDurationFromHistoryLocked(
-        db: SQLiteDatabase,
-        title: String,
-        artist: String
-    ): Long {
-        db.rawQuery(
-            "SELECT COALESCE(SUM(durationMs), 0) FROM play_history WHERE title = ? AND artist = ?",
-            arrayOf(title, artist)
-        ).use { cursor ->
-            return if (cursor.moveToFirst()) cursor.getLong(0) else 0L
-        }
     }
 
     private fun findByTitleAndArtistLocked(
@@ -541,7 +688,7 @@ class AppDatabase private constructor(context: Context) :
         artist: String
     ): TrackEntity? {
         db.rawQuery(
-            "SELECT id, title, artist, playCount, lastPlayedAt, totalDurationMs FROM tracks WHERE title = ? AND artist = ? LIMIT 1",
+            "SELECT id, title, artist, playCount, lastPlayedAt, totalDurationMs FROM tracks WHERE LOWER(title) = LOWER(?) AND LOWER(artist) = LOWER(?) LIMIT 1",
             arrayOf(title, artist)
         ).use { cursor ->
             if (cursor.moveToFirst()) {
@@ -612,14 +759,14 @@ class AppDatabase private constructor(context: Context) :
         val list = ArrayList<ArtistStat>()
         readableDatabase.rawQuery(
             """
-            SELECT artist,
+            SELECT MIN(artist),
                    SUM(playCount) AS totalPlays,
                    COUNT(*) AS trackCount,
                    MAX(lastPlayedAt) AS lastPlayedAt,
                    SUM(totalDurationMs) AS totalDurationMs
             FROM tracks
-            GROUP BY artist
-            ORDER BY totalPlays DESC, totalDurationMs DESC, trackCount DESC, artist ASC
+            GROUP BY LOWER(artist)
+            ORDER BY totalPlays DESC, totalDurationMs DESC, trackCount DESC, MIN(artist) ASC
             """.trimIndent(),
             null
         ).use { cursor ->
@@ -650,10 +797,16 @@ class AppDatabase private constructor(context: Context) :
 
         fun sanitizeArtist(rawArtist: String): String {
             val trimmed = rawArtist.trim()
-            if (trimmed.isEmpty()) return "Artiste inconnu"
+            if (trimmed.isEmpty() ||
+                trimmed.equals("Artiste inconnu", ignoreCase = true) ||
+                trimmed.equals("Unknown Artist", ignoreCase = true) ||
+                trimmed.equals("Неизвестный исполнитель", ignoreCase = true)
+            ) {
+                return "Unknown Artist"
+            }
             val separatorIndex = trimmed.indexOf(" - ")
             return if (separatorIndex > 0) {
-                trimmed.substring(0, separatorIndex).trim().ifEmpty { "Artiste inconnu" }
+                trimmed.substring(0, separatorIndex).trim().ifEmpty { "Unknown Artist" }
             } else {
                 trimmed
             }

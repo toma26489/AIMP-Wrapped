@@ -1,25 +1,138 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">AIMP Wrapped</string>
-    <string name="listener_service_name">AIMP Wrapped - Suivi d\'écoute</string>
-    <string name="app_subtitle">Vos statistiques d\'écoute locales et illimitées</string>
+    <string name="listener_service_name">AIMP Listening Detector</string>
+    <string name="header_subtitle_overview">Overview</string>
+    <string name="cd_open_settings">Settings and backups</string>
+    <string name="notif_banner_text">Enable notification access to detect AIMP.</string>
+    <string name="btn_enable">Enable</string>
 
-    <string name="permission_banner_title">Accès aux notifications requis</string>
-    <string name="permission_banner_desc">Activez l\'accès aux notifications pour détecter les morceaux lus sur AIMP.</string>
-    <string name="permission_banner_action">Activer l\'accès</string>
+    <string name="hero_badge_default">TRACK #1</string>
+    <string name="cd_hero_track_art">#1 track cover</string>
+    <string name="placeholder_track_1">Track #1</string>
+    <string name="placeholder_artist">Artist</string>
+    <string name="placeholder_hero_stats">0 plays • 0 min</string>
+    <string name="btn_play">▶ Play</string>
 
-    <string name="btn_export_json">Exporter</string>
-    <string name="btn_import_json">Importer</string>
-    <string name="btn_wrapped_periods">Bilans</string>
+    <string name="kpi_plays">Plays</string>
+    <string name="kpi_unique_tracks">Unique tracks</string>
+    <string name="kpi_real_playback_time">Actual playback time</string>
+    <string name="unit_minutes_toggle">Minutes ⇄</string>
+    <string name="placeholder_since_plays">0 plays in period</string>
+    <string name="placeholder_since_date">Since …</string>
 
-    <string name="stat_total_plays_label">Écoutes totales</string>
-    <string name="stat_unique_tracks_label">Titres uniques</string>
-    <string name="stat_top_artists_title">Top 3 Artistes</string>
-    <string name="stat_top_artists_empty">Écoutez un titre sur AIMP pendant 30 s pour démarrer votre classement.</string>
+    <string name="card_habits_title">Listening habits</string>
+    <string name="card_habits_charts">Charts ›</string>
+    <string name="habit_chronotype_waiting">Time profile: waiting for plays</string>
+    <string name="habit_favorite_day_empty">Favorite day: —</string>
 
-    <string name="search_hint">Rechercher un titre ou un artiste…</string>
-    <string name="tab_tracks">Titres</string>
-    <string name="tab_artists">Artistes</string>
-    <string name="empty_list_message">Aucune écoute enregistrée pour le moment.</string>
-    <string name="empty_search_message">Aucun résultat ne correspond à votre recherche.</string>
+    <string name="top_3_artists">Top 3 Artists</string>
+    <string name="top_artists_empty">Play music on AIMP to see your favorite artists.</string>
+    <string name="cd_artist_art">Artist cover</string>
+
+    <string name="recent_history_title">Recent history</string>
+    <string name="recent_history_empty">No recent plays recorded.</string>
+
+    <string name="cd_search">Search</string>
+    <string name="search_hint">Search a track or artist…</string>
+    <string name="tab_tracks">Tracks</string>
+    <string name="tab_artists">Artists</string>
+    <string name="sort_plays">⇅ Plays</string>
+    <string name="btn_since_date_default">📅 Since …</string>
+    <string name="btn_all">All</string>
+    <string name="rankings_empty">No plays recorded yet.</string>
+
+    <string name="chip_seasons">Seasons</string>
+    <string name="chip_months">Months</string>
+    <string name="chip_years">Years</string>
+    <string name="wrapped_empty">No summary available for this category.</string>
+
+    <string name="cd_now_playing_art">Now playing cover</string>
+    <string name="nav_home">Home</string>
+    <string name="nav_rankings">Rankings</string>
+    <string name="nav_wrapped">Wrapped</string>
+
+    <!-- Settings -->
+    <string name="settings_eyebrow">DATA &amp; SETTINGS</string>
+    <string name="settings_title">Backups &amp; Options</string>
+    <string name="settings_language_title">Language</string>
+    <string name="settings_language_sub">English, Français or Русский</string>
+    <string name="lang_english">English</string>
+    <string name="lang_french">Français</string>
+    <string name="lang_russian">Русский</string>
+    <string name="settings_unit_title">Listening time unit</string>
+    <string name="settings_unit_sub">Minutes by default or hours</string>
+    <string name="unit_minutes">Minutes</string>
+    <string name="unit_hours">Hours</string>
+    <string name="settings_top_size_title">Rankings size</string>
+    <string name="settings_top_size_sub">Home &amp; Wrapped summaries</string>
+    <string name="settings_auto_backup_title">Weekly automatic backup</string>
+    <string name="checking">Checking…</string>
+    <string name="btn_backup_now">Back up now</string>
+    <string name="settings_manual_backup_title">Manual backup (JSON)</string>
+    <string name="btn_export_json">Export JSON</string>
+    <string name="btn_import_json">Import JSON</string>
+    <string name="btn_rescan_art">Rescan local album covers</string>
+    <string name="btn_notif_settings">Notification access settings</string>
+
+    <!-- Detail dialog -->
+    <string name="cd_cover">Cover</string>
+    <string name="badge_artist_detail">ARTIST PROFILE</string>
+    <string name="placeholder_name">Name</string>
+    <string name="placeholder_subtitle">Subtitle</string>
+    <string name="placeholder_period">📅 Period</string>
+    <string name="btn_play_top1">▶ Play #1</string>
+    <string name="btn_cover">Cover</string>
+    <string name="detail_total_time">Total time</string>
+    <string name="detail_total_plays">Total plays</string>
+    <string name="detail_first_listen">First listen</string>
+    <string name="detail_best_day">Single-day record</string>
+    <string name="detail_ranked_tracks">RANKED TRACKS</string>
+    <string name="btn_close">Close</string>
+
+    <!-- Habits dialog -->
+    <string name="habits_eyebrow">PROFILE &amp; HABITS</string>
+    <string name="habits_title">Your Music DNA</string>
+    <string name="habits_time_of_day">Breakdown by time of day</string>
+    <string name="slot_morning">Morning (6 AM – 12 PM)</string>
+    <string name="slot_afternoon">Afternoon (12 PM – 6 PM)</string>
+    <string name="slot_evening">Evening (6 PM – 11 PM)</string>
+    <string name="slot_night">Night (11 PM – 6 AM)</string>
+    <string name="habits_day_of_week">Activity by day of the week</string>
+    <string name="day_mon">Mon</string>
+    <string name="day_tue">Tue</string>
+    <string name="day_wed">Wed</string>
+    <string name="day_thu">Thu</string>
+    <string name="day_fri">Fri</string>
+    <string name="day_sat">Sat</string>
+    <string name="day_sun">Sun</string>
+    <string name="habits_best_day_header">SINGLE-DAY LISTENING RECORD</string>
+
+    <!-- Story dialog -->
+    <string name="story_badge_wrapped">WRAPPED SUMMARY</string>
+    <string name="story_kpi_time">LISTENING TIME</string>
+    <string name="story_kpi_plays">PLAYS</string>
+    <string name="story_kpi_tracks">TRACKS</string>
+    <string name="story_empty">No plays recorded during this period.</string>
+    <string name="story_top_track_label">#1 TRACK OF THE PERIOD</string>
+    <string name="top_artists">Top Artists</string>
+    <string name="top_tracks">Top Tracks</string>
+    <string name="btn_share">Share</string>
+
+    <!-- Wrapped item -->
+    <string name="period_badge_season">SEASON</string>
+    <string name="period_status_completed">Completed</string>
+    <string name="period_view_summary">View summary ›</string>
+    <string name="period_top_artist">#1 Artist</string>
+    <string name="period_top_track">#1 Track</string>
+    <string name="settings_battery_title">Background protection</string>
+    <string name="btn_battery_unrestrict">Allow unrestricted background</string>
+    <string name="btn_battery_settings">Battery settings</string>
+    <string name="nav_map">Map</string>
+    <string name="map_memories_title">Music Memories</string>
+    <string name="map_memories_subtitle">Relive your listens on the Map!</string>
+    <string name="map_perm_banner">Enable location to pin where you listen to music.</string>
+    <string name="map_filter_all">All tracks</string>
+    <string name="settings_map_title">Music Map (GPS)</string>
+    <string name="btn_map_background_perm">Allow all the time (background)</string>
 </resources>

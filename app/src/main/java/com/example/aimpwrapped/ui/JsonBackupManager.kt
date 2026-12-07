@@ -14,6 +14,7 @@ data class ParsedBackup(
 object JsonBackupManager {
 
     private const val FORMAT_VERSION = 3
+    private const val MIN_VALID_TIMESTAMP_MS = 946_684_800_000L // 2000-01-01T00:00:00Z
 
     fun serialize(tracks: List<TrackEntity>, history: List<PlayLogEntry>): String {
         val root = JSONObject().apply {
@@ -30,6 +31,7 @@ object JsonBackupManager {
                 put("artist", track.artist)
                 put("playCount", track.playCount)
                 put("lastPlayedAt", track.lastPlayedAt)
+                put("totalDurationMs", track.totalDurationMs)
             }
             trackArray.put(obj)
         }
@@ -53,6 +55,7 @@ object JsonBackupManager {
 
     fun deserialize(rawJson: String): ParsedBackup {
         val trimmed = rawJson.trim()
+        val now = System.currentTimeMillis()
         val tracksArray: JSONArray
         val historyArray: JSONArray?
 
@@ -72,8 +75,18 @@ object JsonBackupManager {
             if (title.isEmpty()) continue
             val artist = AppDatabase.sanitizeArtist(obj.optString("artist", "Artiste inconnu"))
             val playCount = obj.optInt("playCount", 1).coerceAtLeast(1)
-            val lastPlayedAt = obj.optLong("lastPlayedAt", System.currentTimeMillis())
-            tracks.add(TrackEntity(title = title, artist = artist, playCount = playCount, lastPlayedAt = lastPlayedAt))
+            val rawLastPlayed = obj.optLong("lastPlayedAt", now)
+            val lastPlayedAt = sanitizeTimestamp(rawLastPlayed, now)
+            val totalDurationMs = obj.optLong("totalDurationMs", 0L).coerceAtLeast(0L)
+            tracks.add(
+                TrackEntity(
+                    title = title,
+                    artist = artist,
+                    playCount = playCount,
+                    lastPlayedAt = lastPlayedAt,
+                    totalDurationMs = totalDurationMs
+                )
+            )
         }
 
         val history = ArrayList<PlayLogEntry>()
@@ -83,9 +96,10 @@ object JsonBackupManager {
                 val title = obj.optString("title", "").trim()
                 if (title.isEmpty()) continue
                 val artist = AppDatabase.sanitizeArtist(obj.optString("artist", "Artiste inconnu"))
-                val durationMs = obj.optLong("durationMs", 0L)
-                val playedAt = obj.optLong("playedAt", System.currentTimeMillis())
-                val isPlay = obj.optInt("isPlay", 1)
+                val durationMs = obj.optLong("durationMs", 0L).coerceAtLeast(0L)
+                val rawPlayedAt = obj.optLong("playedAt", now)
+                val playedAt = sanitizeTimestamp(rawPlayedAt, now)
+                val isPlay = if (obj.optInt("isPlay", 1) == 0) 0 else 1
                 history.add(
                     PlayLogEntry(
                         title = title,
@@ -99,5 +113,13 @@ object JsonBackupManager {
         }
 
         return ParsedBackup(tracks = tracks, history = history)
+    }
+
+    private fun sanitizeTimestamp(candidateMs: Long, fallbackMs: Long): Long {
+        return if (candidateMs >= MIN_VALID_TIMESTAMP_MS && candidateMs <= fallbackMs + 86_400_000L) {
+            candidateMs
+        } else {
+            fallbackMs
+        }
     }
 }

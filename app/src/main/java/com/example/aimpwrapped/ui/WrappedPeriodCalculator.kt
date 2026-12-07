@@ -4,10 +4,17 @@ import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Locale
 
-enum class PeriodCategory(val badgeLabel: String) {
-    SEASON("SAISON"),
-    MONTH("MOIS"),
-    YEAR("ANNÉE")
+enum class PeriodCategory {
+    SEASON,
+    MONTH,
+    YEAR;
+
+    val badgeLabel: String
+        get() = when (this) {
+            SEASON -> com.example.aimpwrapped.AppLocale.tr("SEASON", "SAISON", "СЕЗОН")
+            MONTH -> com.example.aimpwrapped.AppLocale.tr("MONTH", "MOIS", "МЕСЯЦ")
+            YEAR -> com.example.aimpwrapped.AppLocale.tr("YEAR", "ANNÉE", "ГОД")
+        }
 }
 
 data class PeriodRange(
@@ -37,16 +44,16 @@ object WrappedPeriodCalculator {
         cal.add(Calendar.MONTH, -1)
         val startMs = cal.timeInMillis
 
-        val monthName = SimpleDateFormat("MMMM yyyy", Locale.FRENCH)
+        val monthName = SimpleDateFormat("MMMM yyyy", com.example.aimpwrapped.AppLocale.locale())
             .format(cal.time)
-            .replaceFirstChar { it.titlecase(Locale.FRENCH) }
+            .replaceFirstChar { it.titlecase(com.example.aimpwrapped.AppLocale.locale()) }
         val key = String.format(
             Locale.US,
             "MONTH_%04d_%02d",
             cal.get(Calendar.YEAR),
             cal.get(Calendar.MONTH) + 1
         )
-        return PeriodRange(key, "Mois de $monthName", startMs, endMs, PeriodCategory.MONTH, isOngoing = false)
+        return PeriodRange(key, com.example.aimpwrapped.AppLocale.tr(monthName, "Mois de $monthName"), startMs, endMs, PeriodCategory.MONTH, isOngoing = false)
     }
 
     fun getCurrentMonth(nowMs: Long = System.currentTimeMillis()): PeriodRange {
@@ -55,9 +62,9 @@ object WrappedPeriodCalculator {
         setStartOfDay(cal)
         val startMs = cal.timeInMillis
 
-        val monthName = SimpleDateFormat("MMMM yyyy", Locale.FRENCH)
+        val monthName = SimpleDateFormat("MMMM yyyy", com.example.aimpwrapped.AppLocale.locale())
             .format(cal.time)
-            .replaceFirstChar { it.titlecase(Locale.FRENCH) }
+            .replaceFirstChar { it.titlecase(com.example.aimpwrapped.AppLocale.locale()) }
         val key = String.format(
             Locale.US,
             "MONTH_%04d_%02d",
@@ -73,16 +80,16 @@ object WrappedPeriodCalculator {
     fun getPreviousCompletedYear(nowMs: Long = System.currentTimeMillis()): PeriodRange {
         val cal = Calendar.getInstance().apply { timeInMillis = nowMs }
         val prevYear = cal.get(Calendar.YEAR) - 1
-        return getYearRange(prevYear, "Année $prevYear", isOngoing = false)
+        return getYearRange(prevYear, com.example.aimpwrapped.AppLocale.tr("Year $prevYear", "Année $prevYear", "$prevYear год"), isOngoing = false)
     }
 
     fun getCurrentYear(nowMs: Long = System.currentTimeMillis()): PeriodRange {
         val cal = Calendar.getInstance().apply { timeInMillis = nowMs }
         val year = cal.get(Calendar.YEAR)
-        return getYearRange(year, "Année $year", isOngoing = true)
+        return getYearRange(year, com.example.aimpwrapped.AppLocale.tr("Year $year", "Année $year", "$year год"), isOngoing = true)
     }
 
-    fun getYearRange(year: Int, label: String = "Année $year", isOngoing: Boolean = false): PeriodRange {
+    fun getYearRange(year: Int, label: String = com.example.aimpwrapped.AppLocale.tr("Year $year", "Année $year", "$year год"), isOngoing: Boolean = false): PeriodRange {
         val start = Calendar.getInstance().apply {
             set(year, Calendar.JANUARY, 1, 0, 0, 0)
             set(Calendar.MILLISECOND, 0)
@@ -114,22 +121,22 @@ object WrappedPeriodCalculator {
             Season.SPRING -> {
                 start.set(startYear, Calendar.MARCH, 20, 0, 0, 0)
                 end.set(startYear, Calendar.JUNE, 21, 0, 0, 0)
-                label = "Printemps $startYear"
+                label = com.example.aimpwrapped.AppLocale.tr("Spring $startYear", "Printemps $startYear", "Весна $startYear")
             }
             Season.SUMMER -> {
                 start.set(startYear, Calendar.JUNE, 21, 0, 0, 0)
                 end.set(startYear, Calendar.SEPTEMBER, 22, 0, 0, 0)
-                label = "Été $startYear"
+                label = com.example.aimpwrapped.AppLocale.tr("Summer $startYear", "Été $startYear", "Лето $startYear")
             }
             Season.AUTUMN -> {
                 start.set(startYear, Calendar.SEPTEMBER, 22, 0, 0, 0)
                 end.set(startYear, Calendar.DECEMBER, 21, 0, 0, 0)
-                label = "Automne $startYear"
+                label = com.example.aimpwrapped.AppLocale.tr("Autumn $startYear", "Automne $startYear", "Осень $startYear")
             }
             Season.WINTER -> {
                 start.set(startYear, Calendar.DECEMBER, 21, 0, 0, 0)
                 end.set(startYear + 1, Calendar.MARCH, 20, 0, 0, 0)
-                label = "Hiver $startYear/${startYear + 1}"
+                label = com.example.aimpwrapped.AppLocale.tr("Winter $startYear/${startYear + 1}", "Hiver $startYear/${startYear + 1}", "Зима $startYear/${startYear + 1}")
             }
         }
         start.set(Calendar.MILLISECOND, 0)
@@ -183,9 +190,9 @@ object WrappedPeriodCalculator {
             val startMs = monthCursor.timeInMillis
             val nextMonth = (monthCursor.clone() as Calendar).apply { add(Calendar.MONTH, 1) }
             val endMs = nextMonth.timeInMillis
-            val monthName = SimpleDateFormat("MMMM yyyy", Locale.FRENCH)
+            val monthName = SimpleDateFormat("MMMM yyyy", com.example.aimpwrapped.AppLocale.locale())
                 .format(monthCursor.time)
-                .replaceFirstChar { it.titlecase(Locale.FRENCH) }
+                .replaceFirstChar { it.titlecase(com.example.aimpwrapped.AppLocale.locale()) }
             val key = String.format(
                 Locale.US,
                 "MONTH_%04d_%02d",
@@ -210,7 +217,7 @@ object WrappedPeriodCalculator {
         val startYear = earliestMonthCal.get(Calendar.YEAR)
         val endYear = Calendar.getInstance().apply { timeInMillis = nowMs }.get(Calendar.YEAR)
         for (year in endYear downTo startYear) {
-            result.add(getYearRange(year, "Année $year", isOngoing = (year == endYear)))
+            result.add(getYearRange(year, com.example.aimpwrapped.AppLocale.tr("Year $year", "Année $year", "$year год"), isOngoing = (year == endYear)))
         }
 
         return result
@@ -266,13 +273,13 @@ object WrappedPeriodCalculator {
     fun formatDuration(durationMs: Long): String {
         val safeMs = durationMs.coerceAtLeast(0L)
         if (useMinutesOnly) {
-            if (safeMs == 0L) return "0 min"
-            if (safeMs < 60_000L) return "${safeMs / 1000L} s"
+            if (safeMs == 0L) return com.example.aimpwrapped.AppLocale.tr("0 min", "0 min", "0 мин")
+            if (safeMs < 60_000L) return com.example.aimpwrapped.AppLocale.tr("${safeMs / 1000L} s", "${safeMs / 1000L} s", "${safeMs / 1000L} с")
             val totalMinutes = safeMs / 60_000L
-            val formattedMin = String.format(java.util.Locale.FRANCE, "%,d", totalMinutes)
+            val formattedMin = String.format(com.example.aimpwrapped.AppLocale.locale(), "%,d", totalMinutes)
                 .replace('\u00A0', ' ')
                 .replace('\u202F', ' ')
-            return "$formattedMin min"
+            return com.example.aimpwrapped.AppLocale.tr("$formattedMin min", "$formattedMin min", "$formattedMin мин")
         }
 
         val totalSeconds = safeMs / 1000L
@@ -280,10 +287,10 @@ object WrappedPeriodCalculator {
         val minutes = (totalSeconds % 3600L) / 60L
         val seconds = totalSeconds % 60L
         return when {
-            hours > 0L && minutes > 0L -> "$hours h $minutes min"
-            hours > 0L -> "$hours h"
-            minutes > 0L -> "$minutes min"
-            else -> "$seconds s"
+            hours > 0L && minutes > 0L -> com.example.aimpwrapped.AppLocale.tr("$hours h $minutes min", "$hours h $minutes min", "$hours ч $minutes мин")
+            hours > 0L -> com.example.aimpwrapped.AppLocale.tr("$hours h", "$hours h", "$hours ч")
+            minutes > 0L -> com.example.aimpwrapped.AppLocale.tr("$minutes min", "$minutes min", "$minutes мин")
+            else -> com.example.aimpwrapped.AppLocale.tr("$seconds s", "$seconds s", "$seconds с")
         }
     }
 }

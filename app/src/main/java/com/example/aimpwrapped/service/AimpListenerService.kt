@@ -17,6 +17,7 @@ import androidx.core.os.BundleCompat
 import com.example.aimpwrapped.data.AppDatabase
 import com.example.aimpwrapped.ui.AlbumArtStorage
 import com.example.aimpwrapped.ui.LocalAudioArtResolver
+import com.example.aimpwrapped.ui.OnlineCoverFetcher
 import com.example.aimpwrapped.ui.TrackDurationCorrector
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -65,16 +66,25 @@ class AimpListenerService : NotificationListenerService() {
         val trackDao = AppDatabase.getInstance(applicationContext).trackDao()
         playbackTracker = PlaybackTracker(
             scope = serviceScope,
-            onRecordPlay = { title, artist ->
-                val now = System.currentTimeMillis()
-                dbScope.launch {
-                    trackDao.recordPlay(title, artist, now)
-                }
-            },
             onAddListeningTime = { title, artist, durationMs ->
                 val now = System.currentTimeMillis()
                 dbScope.launch {
                     trackDao.addListeningTime(title, artist, durationMs, now)
+                }
+            },
+            onRecordCompletedPlay = { title, artist, durationMs ->
+                val now = System.currentTimeMillis()
+                dbScope.launch {
+                    val loc = LocationCaptureHelper.captureCurrentLocation(applicationContext)
+                    trackDao.recordCompletedPlayWithLocation(
+                        title = title,
+                        artist = artist,
+                        durationMs = durationMs,
+                        timestamp = now,
+                        latitude = loc?.latitude,
+                        longitude = loc?.longitude,
+                        placeName = loc?.placeName
+                    )
                 }
             },
             resolveTrackDurationMs = { title, artist ->
@@ -86,16 +96,15 @@ class AimpListenerService : NotificationListenerService() {
 
     override fun onListenerConnected() {
         super.onListenerConnected()
+        isServiceConnected = true
         registerSessionListener()
         refreshFromActiveSessions()
         scanExistingAimpNotification()
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
-        com.example.aimpwrapped.ui.OnlineCoverFetcher.onNotificationPostedHook(applicationContext, sbn)
-
-        
         if (sbn == null || sbn.packageName != AIMP_PACKAGE) return
+        OnlineCoverFetcher.onNotificationPostedHook(applicationContext, sbn)
 
         val extras = sbn.notification.extras
         if (extras != null) {
@@ -143,16 +152,19 @@ class AimpListenerService : NotificationListenerService() {
 
     override fun onListenerDisconnected() {
         super.onListenerDisconnected()
+        isServiceConnected = false
         unregisterSessionListener()
         detachController()
         playbackTracker.onPlaybackStopped()
     }
 
     override fun onDestroy() {
+        isServiceConnected = false
         unregisterSessionListener()
         detachController()
         playbackTracker.release()
         serviceScope.cancel()
+        dbScope.cancel()
         super.onDestroy()
     }
 
@@ -162,8 +174,17 @@ class AimpListenerService : NotificationListenerService() {
         val metaArtist = metadata?.getString(MediaMetadata.METADATA_KEY_ARTIST)?.trim()
             ?: metadata?.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST)?.trim()
 
-        val title = metaTitle?.takeIf { it.isNotEmpty() } ?: lastNotificationTitle ?: return
-        val artist = metaArtist?.takeIf { it.isNotEmpty() } ?: lastNotificationArtist ?: "Artiste inconnu"
+        val title: String
+        val artist: String
+        if (!metaTitle.isNullOrEmpty()) {
+            title = metaTitle
+            artist = metaArtist?.takeIf { it.isNotEmpty() }
+                ?: lastNotificationArtist?.takeIf { lastNotificationTitle.equals(metaTitle, ignoreCase = true) }
+                ?: "Artiste inconnu"
+        } else {
+            title = lastNotificationTitle ?: return
+            artist = lastNotificationArtist ?: "Artiste inconnu"
+        }
 
         resolveAlbumArt(metadata, title, artist)
 
@@ -181,7 +202,9 @@ class AimpListenerService : NotificationListenerService() {
     }
 
     private fun resolveAlbumArt(metadata: MediaMetadata?, title: String, artist: String) {
-        val artKey = "${AppDatabase.sanitizeArtist(artist)}|$title"
+        val artKey = "${AppDatabase.sanitizeArtist(artist).lowercase()}|${title.trim().lowercase()}"
+        val alreadyCached = AlbumArtStorage.hasCachedTrackArt(applicationContext, title, artist)
+        if (lastResolvedArtKey == artKey && alreadyCached) return
 
         val metaBitmap = extractFromMetadata(metadata)
         if (metaBitmap != null) {
@@ -220,8 +243,23 @@ class AimpListenerService : NotificationListenerService() {
     private fun loadBitmapFromUriString(uriString: String?): Bitmap? {
         if (uriString.isNullOrBlank()) return null
         return runCatching {
-            contentResolver.openInputStream(Uri.parse(uriString))?.use { stream ->
-                BitmapFactory.decodeStream(stream)
+            val uri = Uri.parse(uriString)
+            val scheme = uri.scheme?.lowercase()
+            if (scheme != "content" && scheme != "android.resource") return null
+
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            contentResolver.openInputStream(uri)?.use { stream ->
+                BitmapFactory.decodeStream(stream, null, bounds)
+            }
+            val maxDim = maxOf(bounds.outWidth, bounds.outHeight)
+            var sampleSize = 1
+            while (maxDim / sampleSize > 512) {
+                sampleSize *= 2
+            }
+
+            val opts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+            contentResolver.openInputStream(uri)?.use { stream ->
+                BitmapFactory.decodeStream(stream, null, opts)
             }
         }.getOrNull()
     }
@@ -281,5 +319,8 @@ class AimpListenerService : NotificationListenerService() {
 
     companion object {
         const val AIMP_PACKAGE = "com.aimp.player"
+
+        @Volatile
+        var isServiceConnected: Boolean = false
     }
 }
