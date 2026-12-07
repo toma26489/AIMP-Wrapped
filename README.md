@@ -18,6 +18,7 @@ All data remains stored 100% locally on your device,︌ with no account or exter
 - **Wrapped summaries**: automatic recaps and archives by month,︅ season, and year, with sharing options.﻿
 - **Profile & Listening habits**: hourly chronotype, time-of-day distribution, weekly activity, and daily records.︍
 - **JSON backups**: manual export/import and automatic weekly backups.⁫
+- **map**: you see where you lisent to your music on a interactiv map.
 
 ## Installation and Setup
 
