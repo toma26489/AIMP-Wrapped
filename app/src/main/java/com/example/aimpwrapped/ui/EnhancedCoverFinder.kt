@@ -6,10 +6,8 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
 import android.net.Uri
-import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
-import android.util.Size
 import java.io.File
 import java.text.Normalizer
 import java.util.Locale
@@ -18,7 +16,6 @@ object EnhancedCoverFinder {
 
     private data class AudioMatch(
         val uri: Uri?,
-        val albumId: Long,
         val filePath: String?,
         val score: Int
     )
@@ -37,14 +34,6 @@ object EnhancedCoverFinder {
 
     private val AUDIO_EXTENSIONS = setOf(
         "mp3", "flac", "m4a", "aac", "ogg", "opus", "wav", "wma", "alac", "ape", "wv"
-    )
-
-    private val FOLDER_COVER_NAMES = setOf(
-        "cover.jpg", "cover.jpeg", "cover.png", "cover.webp",
-        "folder.jpg", "folder.jpeg", "folder.png", "folder.webp",
-        "front.jpg", "front.jpeg", "front.png",
-        "album.jpg", "album.jpeg", "album.png",
-        "albumart.jpg", "albumart.jpeg", "albumart.png"
     )
 
     fun invalidateLocalCache() {
@@ -70,7 +59,7 @@ object EnhancedCoverFinder {
 
     fun findAudioUri(context: Context, title: String, artist: String): Uri? {
         if (!LocalAudioArtResolver.hasAudioPermission(context)) return null
-        val match = findBestAudioMatch(context, title, artist) ?: return null
+        val match = findAllAudioMatches(context, title, artist).firstOrNull() ?: return null
         if (match.uri != null) return match.uri
         val path = match.filePath ?: return null
         val f = File(path)
@@ -79,71 +68,59 @@ object EnhancedCoverFinder {
 
     fun findCoverBitmap(context: Context, title: String, artist: String): Bitmap? {
         if (!LocalAudioArtResolver.hasAudioPermission(context)) return null
-        val match = findBestAudioMatch(context, title, artist) ?: return null
+        val matches = findAllAudioMatches(context, title, artist)
+        if (matches.isEmpty()) return null
 
-        if (match.uri != null) {
-            extractEmbeddedPictureFromUri(context, match.uri)?.let { return it }
+        // Uniquement l'image integree au fichier audio lui-meme ou un fichier image portant le meme nom exact
+        // (aucun appel a loadThumbnail / album_id MediaStore qui melange les pochettes d'un meme dossier)
+        for (match in matches) {
+            if (match.uri != null) {
+                extractEmbeddedPictureFromUri(context, match.uri)?.let { return it }
+            }
+            if (!match.filePath.isNullOrBlank()) {
+                extractEmbeddedPictureFromPath(match.filePath)?.let { return it }
+                extractExactTrackSidecarBitmap(match.filePath)?.let { return it }
+            }
         }
-        if (!match.filePath.isNullOrBlank()) {
-            extractEmbeddedPictureFromPath(match.filePath)?.let { return it }
-            extractFolderCoverBitmap(match.filePath)?.let { return it }
-        }
-
-        if (match.uri != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            runCatching {
-                context.contentResolver.loadThumbnail(match.uri, Size(512, 512), null)
-            }.getOrNull()?.let { return it }
-        }
-
-        if (match.albumId > 0L) {
-            val albumArtUri = ContentUris.withAppendedId(
-                Uri.parse("content://media/external/audio/albumart"),
-                match.albumId
-            )
-            runCatching {
-                context.contentResolver.openInputStream(albumArtUri)?.use { stream ->
-                    BitmapFactory.decodeStream(stream)
-                }
-            }.getOrNull()?.let { return it }
-        }
-
         return null
     }
 
-    private fun findBestAudioMatch(context: Context, rawTitle: String, rawArtist: String): AudioMatch? {
-        val msMatch = queryMediaStore(context, rawTitle, rawArtist)
-        if (msMatch != null && msMatch.score >= 70) return msMatch
+    private fun findAllAudioMatches(context: Context, rawTitle: String, rawArtist: String): List<AudioMatch> {
+        val candidates = ArrayList<AudioMatch>()
+        val seenPaths = HashSet<String>()
 
-        val directMatch = searchDirectStorage(rawTitle, rawArtist)
-        return when {
-            msMatch == null -> directMatch
-            directMatch == null -> msMatch
-            directMatch.score > msMatch.score -> directMatch
-            else -> msMatch
+        for (m in queryMediaStoreMatches(context, rawTitle, rawArtist)) {
+            candidates.add(m)
+            if (!m.filePath.isNullOrBlank()) seenPaths.add(m.filePath)
         }
+        for (m in searchDirectStorageMatches(rawTitle, rawArtist)) {
+            if (m.filePath == null || seenPaths.add(m.filePath)) {
+                candidates.add(m)
+            }
+        }
+        return candidates.sortedByDescending { it.score }.take(6)
     }
 
-    private fun queryMediaStore(
+    private fun queryMediaStoreMatches(
         context: Context,
         rawTitle: String,
         rawArtist: String
-    ): AudioMatch? {
+    ): List<AudioMatch> {
         val normTitle = normalize(rawTitle)
         val compactTitle = normalizeCompact(rawTitle)
         val normArtist = normalize(rawArtist)
         val compactArtist = normalizeCompact(rawArtist)
-        if (normTitle.isEmpty() && compactTitle.isEmpty()) return null
+        if (normTitle.isEmpty() && compactTitle.isEmpty()) return emptyList()
 
         val projection = arrayOf(
             MediaStore.Audio.Media._ID,
             MediaStore.Audio.Media.TITLE,
             MediaStore.Audio.Media.ARTIST,
-            MediaStore.Audio.Media.ALBUM_ID,
             MediaStore.Audio.Media.DISPLAY_NAME,
             MediaStore.Audio.Media.DATA
         )
 
-        var bestMatch: AudioMatch? = null
+        val results = ArrayList<AudioMatch>()
 
         runCatching {
             context.contentResolver.query(
@@ -156,7 +133,6 @@ object EnhancedCoverFinder {
                 val idCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media._ID)
                 val titleCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.TITLE)
                 val artistCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ARTIST)
-                val albumCol = cursor.getColumnIndex(MediaStore.Audio.Media.ALBUM_ID)
                 val nameCol = cursor.getColumnIndex(MediaStore.Audio.Media.DISPLAY_NAME)
                 val dataCol = cursor.getColumnIndex(MediaStore.Audio.Media.DATA)
 
@@ -166,44 +142,42 @@ object EnhancedCoverFinder {
                     val rowArtistRaw = cursor.getString(artistCol).orEmpty()
                     val displayNameRaw = if (nameCol >= 0) cursor.getString(nameCol).orEmpty() else ""
                     val filePath = if (dataCol >= 0) cursor.getString(dataCol) else null
-                    val albumId = if (albumCol >= 0) cursor.getLong(albumCol) else 0L
 
                     val score = computeMatchScore(
                         normTitle, compactTitle, normArtist, compactArtist,
                         rowTitleRaw, rowArtistRaw, displayNameRaw
                     )
 
-                    if (score > (bestMatch?.score ?: 0)) {
+                    if (score >= 60) {
                         val uri = ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, id)
-                        bestMatch = AudioMatch(uri, albumId, filePath, score)
-                        if (score == 100) break
+                        results.add(AudioMatch(uri, filePath, score))
                     }
                 }
             }
         }
 
-        return bestMatch
+        return results
     }
 
-    private fun searchDirectStorage(rawTitle: String, rawArtist: String): AudioMatch? {
+    private fun searchDirectStorageMatches(rawTitle: String, rawArtist: String): List<AudioMatch> {
         val normTitle = normalize(rawTitle)
         val compactTitle = normalizeCompact(rawTitle)
         val normArtist = normalize(rawArtist)
         val compactArtist = normalizeCompact(rawArtist)
-        if (normTitle.isEmpty() && compactTitle.isEmpty()) return null
+        if (normTitle.isEmpty() && compactTitle.isEmpty()) return emptyList()
 
-        var bestMatch: AudioMatch? = null
+        val results = ArrayList<AudioMatch>()
         for (entry in getDirectAudioFiles()) {
+            val parentName = entry.file.parentFile?.name.orEmpty()
             val score = computeMatchScore(
                 normTitle, compactTitle, normArtist, compactArtist,
-                entry.file.nameWithoutExtension, "", entry.file.name
+                entry.file.nameWithoutExtension, parentName, entry.file.name
             )
-            if (score > (bestMatch?.score ?: 0)) {
-                bestMatch = AudioMatch(null, 0L, entry.file.absolutePath, score)
-                if (score >= 90) break
+            if (score >= 60) {
+                results.add(AudioMatch(null, entry.file.absolutePath, score))
             }
         }
-        return bestMatch
+        return results
     }
 
     private fun getDirectAudioFiles(): List<LocalFileEntry> {
@@ -316,18 +290,14 @@ object EnhancedCoverFinder {
         }
     }
 
-    private fun extractFolderCoverBitmap(audioFilePath: String): Bitmap? {
+    private fun extractExactTrackSidecarBitmap(audioFilePath: String): Bitmap? {
         return runCatching {
             val audioFile = File(audioFilePath)
             val parentDir = audioFile.parentFile ?: return null
             if (!parentDir.exists() || !parentDir.isDirectory) return null
 
-            val trackBaseName = audioFile.nameWithoutExtension.lowercase(Locale.ROOT)
-            val candidates = parentDir.listFiles() ?: return null
-
-            val matchedFile = candidates.firstOrNull { f ->
-                f.isFile && f.name.lowercase(Locale.ROOT) in FOLDER_COVER_NAMES
-            } ?: candidates.firstOrNull { f ->
+            val trackBaseName = audioFile.nameWithoutExtension
+            val matchedFile = parentDir.listFiles()?.firstOrNull { f ->
                 f.isFile && (
                     f.name.equals("$trackBaseName.jpg", ignoreCase = true) ||
                         f.name.equals("$trackBaseName.jpeg", ignoreCase = true) ||

@@ -33,14 +33,14 @@ object AlbumArtStorage {
 
     fun purgeLegacyPlaceholderCacheIfNeeded(context: Context) {
         val prefs = context.getSharedPreferences("aimp_wrapped_prefs", Context.MODE_PRIVATE)
-        if (prefs.getBoolean("art_cache_v3_purged", false)) return
+        if (prefs.getBoolean("art_cache_v5_purged", false)) return
 
         val dir = File(context.filesDir, "album_art")
         if (dir.exists()) {
             dir.listFiles()?.forEach { it.delete() }
         }
         memoryCache.evictAll()
-        prefs.edit().putBoolean("art_cache_v3_purged", true).apply()
+        prefs.edit().putBoolean("art_cache_v5_purged", true).apply()
         artUpdatedFlow.update { it + 1 }
     }
 
@@ -52,6 +52,42 @@ object AlbumArtStorage {
         return file.exists() && file.length() > 0L
     }
 
+    fun isCachedTrackArtPlaceholder(context: Context, title: String, artist: String): Boolean {
+        val cleanTitle = title.trim()
+        val cleanArtist = AppDatabase.sanitizeArtist(artist)
+        val trackKey = "track_${sha256Short("${cleanArtist.lowercase()}|${cleanTitle.lowercase()}")}"
+        val file = File(File(context.filesDir, "album_art"), "$trackKey.jpg")
+        if (!file.exists() || file.length() == 0L) return true
+        val bmp = BitmapFactory.decodeFile(file.absolutePath) ?: return true
+        return isMonochromePlaceholder(bmp)
+    }
+
+    private fun isMonochromePlaceholder(bmp: Bitmap): Boolean {
+        val w = bmp.width
+        val h = bmp.height
+        if (w < 32 || h < 32) return true
+        val corner = bmp.getPixel(2, 2)
+        var sameAsCorner = 0
+        var coloredPixels = 0
+        var total = 0
+        val stepX = (w / 16).coerceAtLeast(1)
+        val stepY = (h / 16).coerceAtLeast(1)
+        for (y in 0 until h step stepY) {
+            for (x in 0 until w step stepX) {
+                val p = bmp.getPixel(x, y)
+                total++
+                if (p == corner) sameAsCorner++
+                val r = (p shr 16) and 0xFF
+                val g = (p shr 8) and 0xFF
+                val b = p and 0xFF
+                if (maxOf(r, maxOf(g, b)) - minOf(r, minOf(g, b)) > 20) {
+                    coloredPixels++
+                }
+            }
+        }
+        return total > 0 && coloredPixels == 0 && (sameAsCorner * 100 / total) >= 75
+    }
+
     fun scanAllTracksArt(context: Context, tracks: List<TrackEntity>) {
         val appContext = context.applicationContext
         if (!LocalAudioArtResolver.hasAudioPermission(appContext)) return
@@ -60,11 +96,9 @@ object AlbumArtStorage {
             var updatedAny = false
             for (track in tracks) {
                 if (!hasCachedTrackArt(appContext, track.title, track.artist)) {
-                    val bmp = LocalAudioArtResolver.findCoverForTrack(appContext, track.title, track.artist)
-                    if (bmp != null) {
-                        if (saveAlbumArtSync(appContext, track.title, track.artist, bmp)) {
-                            updatedAny = true
-                        }
+                    val bmp = EnhancedCoverFinder.findCoverBitmap(appContext, track.title, track.artist)
+                    if (bmp != null && saveAlbumArtSync(appContext, track.title, track.artist, bmp)) {
+                        updatedAny = true
                     }
                 }
             }
@@ -113,6 +147,7 @@ object AlbumArtStorage {
         val cleanArtist = AppDatabase.sanitizeArtist(artist)
         if (cleanTitle.isEmpty()) return false
         val safeBitmap = toSoftwareBitmap(bitmap) ?: return false
+        if (isMonochromePlaceholder(safeBitmap)) return false
 
         return runCatching {
             val scaled = scaleDownBitmap(safeBitmap, 320)
@@ -147,6 +182,7 @@ object AlbumArtStorage {
     fun saveArtistArtOnlySync(context: Context, artist: String, bitmap: Bitmap): Boolean {
         val cleanArtist = AppDatabase.sanitizeArtist(artist)
         val safeBitmap = toSoftwareBitmap(bitmap) ?: return false
+        if (isMonochromePlaceholder(safeBitmap)) return false
         return runCatching {
             val scaled = scaleDownBitmap(safeBitmap, 320)
             val dir = File(context.filesDir, "album_art").apply {
@@ -183,7 +219,16 @@ object AlbumArtStorage {
             } ?: return@runCatching false
 
             val saved = if (!title.isNullOrBlank()) {
-                saveAlbumArtSync(context.applicationContext, title, artist, decoded)
+                val ok = saveAlbumArtSync(context.applicationContext, title, artist, decoded)
+                if (ok) {
+                    val normKey = "${AppDatabase.sanitizeArtist(artist).lowercase()}|${title.trim().lowercase()}"
+                    context.applicationContext
+                        .getSharedPreferences("aimp_cover_cache_keys", Context.MODE_PRIVATE)
+                        .edit()
+                        .putBoolean("custom_art_$normKey", true)
+                        .apply()
+                }
+                ok
             } else {
                 saveArtistArtOnlySync(context.applicationContext, artist, decoded)
             }

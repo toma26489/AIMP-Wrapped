@@ -32,8 +32,10 @@ import java.io.ByteArrayOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
+import java.text.Normalizer
 import java.text.SimpleDateFormat
 import java.util.Date
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
@@ -73,19 +75,19 @@ object OnlineCoverFetcher {
             .getLong(KEY_LAST_AUTO_SYNC_MS, 0L)
         if (lastMs <= 0L) {
             return com.example.aimpwrapped.AppLocale.tr(
-                "Auto sync (1×/24h): pending",
-                "Synchro auto (1×/24h) : en attente",
-                "Автосинхр. (1×/24ч): ожидание"
+                "Auto sync (1x/24h): pending",
+                "Synchro auto (1x/24h) : en attente",
+                "Автосинхр. (1x/24ч): ожидание"
             )
         }
         val fmt = SimpleDateFormat(
-            com.example.aimpwrapped.AppLocale.tr("MM/dd 'at' HH:mm", "dd/MM à HH:mm", "dd.MM 'в' HH:mm"),
+            com.example.aimpwrapped.AppLocale.tr("MM/dd 'at' HH:mm", "dd/MM 'à' HH:mm", "dd.MM 'в' HH:mm"),
             com.example.aimpwrapped.AppLocale.locale()
         )
         return com.example.aimpwrapped.AppLocale.tr(
-            "Auto sync (1×/24h): ${fmt.format(Date(lastMs))}",
-            "Synchro auto (1×/24h) : ${fmt.format(Date(lastMs))}",
-            "Автосинхр. (1×/24ч): ${fmt.format(Date(lastMs))}"
+            "Auto sync (1x/24h): ${fmt.format(Date(lastMs))}",
+            "Synchro auto (1x/24h) : ${fmt.format(Date(lastMs))}",
+            "Автосинхр. (1x/24ч): ${fmt.format(Date(lastMs))}"
         )
     }
 
@@ -112,7 +114,8 @@ object OnlineCoverFetcher {
 
             lastSyncDiagnostic = null
             if (force) {
-                val editor = prefs.edit().putLong(KEY_LAST_AUTO_SYNC_MS, recheckNow)
+                val editor = prefs.edit()
+                editor.putLong(KEY_LAST_AUTO_SYNC_MS, recheckNow)
                 prefs.all.keys.filter { it.startsWith("miss_") }.forEach { editor.remove(it) }
                 editor.apply()
             } else {
@@ -141,7 +144,9 @@ object OnlineCoverFetcher {
         val normKey = "${AppDatabase.sanitizeArtist(artist).lowercase()}|${title.trim().lowercase()}"
         val savedKey = "saved_$normKey"
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        if (!forceOverwrite && prefs.getBoolean(savedKey, false) && AlbumArtStorage.hasCachedTrackArt(context, title, artist)) {
+        if (!forceOverwrite && AlbumArtStorage.hasCachedTrackArt(context, title, artist) &&
+            !AlbumArtStorage.isCachedTrackArtPlaceholder(context, title, artist)
+        ) {
             return false
         }
 
@@ -214,25 +219,32 @@ object OnlineCoverFetcher {
         val jobs = tracks.map { track ->
             async(Dispatchers.IO) {
                 semaphore.withPermit {
-                    if (!forceAll && AlbumArtStorage.hasCachedTrackArt(context, track.title, track.artist)) {
-                        return@withPermit
-                    }
-                    missingCount.incrementAndGet()
-
                     val cleanArtist = AppDatabase.sanitizeArtist(track.artist).trim()
                     val primaryArtist = extractPrimaryArtist(cleanArtist)
                     val rawTitle = track.title.replace(Regex("[…\\.]{2,}$"), "").trim()
                     val simplifiedTitle = simplifyTrackTitle(rawTitle)
                     val normKey = "${cleanArtist.lowercase()}|${track.title.trim().lowercase()}"
 
+                    if (prefs.getBoolean("custom_art_$normKey", false) &&
+                        AlbumArtStorage.hasCachedTrackArt(context, track.title, track.artist)
+                    ) {
+                        return@withPermit
+                    }
+
+                    val hasValidArt = AlbumArtStorage.hasCachedTrackArt(context, track.title, track.artist) &&
+                        !AlbumArtStorage.isCachedTrackArtPlaceholder(context, track.title, track.artist)
+                    if (!forceAll && hasValidArt) {
+                        return@withPermit
+                    }
+                    missingCount.incrementAndGet()
+
                     val lastMissMs = prefs.getLong("miss_$normKey", 0L)
                     if (!forceAll && lastMissMs > 0L && (now - lastMissMs) < SYNC_INTERVAL_MS) {
                         return@withPermit
                     }
 
+                    // 1. Priorite absolue : fichier local (image integree ou miniature MediaStore de la piste)
                     val localBmp = EnhancedCoverFinder.findCoverBitmap(context, track.title, track.artist)
-                        ?: LocalAudioArtResolver.findCoverForTrack(context, track.title, track.artist)
-
                     if (localBmp != null) {
                         if (saveBitmapToStorage(context, track.title, track.artist, localBmp, forceOverwrite = true)) {
                             fetchedCount.incrementAndGet()
@@ -240,38 +252,35 @@ object OnlineCoverFetcher {
                         return@withPermit
                     }
 
-                    delay(200L)
+                    delay(180L)
 
-                    var onlineBmp = searchDeezerTrackCover(cleanArtist, rawTitle, netErrors)
+                    // 2. Recherche en ligne stricte (verification titre + artiste pour eviter la mauvaise pochette d'album)
+                    val onlineBmp = searchDeezerTrackCover(cleanArtist, rawTitle, netErrors)
                         ?: (if (primaryArtist != cleanArtist || simplifiedTitle != rawTitle) {
                             searchDeezerTrackCover(primaryArtist, simplifiedTitle, netErrors)
                         } else null)
                         ?: searchItunesTrackCover(primaryArtist, simplifiedTitle, netErrors)
                         ?: searchMusicBrainzCover(primaryArtist, simplifiedTitle, netErrors)
 
-                    if (onlineBmp == null && primaryArtist.length >= 2 && !primaryArtist.equals("Unknown Artist", ignoreCase = true)) {
-                        val artistKey = primaryArtist.lowercase()
-                        val cachedArtist = artistBitmapCache[artistKey]
-                        if (cachedArtist != null) {
-                            onlineBmp = cachedArtist
-                        } else if (!failedArtists.contains(artistKey)) {
-                            val fetchedArtist = searchDeezerArtistFallback(primaryArtist, netErrors)
-                                ?: searchItunesArtistFallback(primaryArtist, netErrors)
-                            if (fetchedArtist != null) {
-                                artistBitmapCache[artistKey] = fetchedArtist
-                                AlbumArtStorage.saveArtistArtOnlySync(context.applicationContext, cleanArtist, fetchedArtist)
-                                onlineBmp = fetchedArtist
-                            } else {
-                                failedArtists.add(artistKey)
-                            }
-                        }
-                    }
-
                     if (onlineBmp != null) {
                         if (saveBitmapToStorage(context, track.title, track.artist, onlineBmp, forceOverwrite = true)) {
                             fetchedCount.incrementAndGet()
                         }
                     } else {
+                        // Sauvegarder la photo artiste UNIQUEMENT dans artist_<hash>.jpg (jamais dans track_<hash>.jpg)
+                        if (primaryArtist.length >= 2 && !primaryArtist.equals("Unknown Artist", ignoreCase = true)) {
+                            val artistKey = primaryArtist.lowercase()
+                            if (!artistBitmapCache.containsKey(artistKey) && !failedArtists.contains(artistKey)) {
+                                val fetchedArtist = searchDeezerArtistFallback(primaryArtist, netErrors)
+                                    ?: searchItunesArtistFallback(primaryArtist, netErrors)
+                                if (fetchedArtist != null) {
+                                    artistBitmapCache[artistKey] = fetchedArtist
+                                    AlbumArtStorage.saveArtistArtOnlySync(context.applicationContext, cleanArtist, fetchedArtist)
+                                } else {
+                                    failedArtists.add(artistKey)
+                                }
+                            }
+                        }
                         prefs.edit().putLong("miss_$normKey", now).apply()
                     }
                 }
@@ -284,6 +293,29 @@ object OnlineCoverFetcher {
             lastSyncDiagnostic = "Tracks scanned: ${missingCount.get()}/${tracks.size}\nAudio perm: ${LocalAudioArtResolver.hasAudioPermission(context)}\nStatus: $errSummary"
         }
         fetchedCount.get()
+    }
+
+    private fun isCandidateMatch(expectedArtist: String, expectedTitle: String, gotArtist: String, gotTitle: String): Boolean {
+        val expT = normalizeForMatch(expectedTitle)
+        val gotT = normalizeForMatch(gotTitle)
+        if (expT.isEmpty() || gotT.isEmpty()) return false
+        val titleOk = gotT == expT || gotT.contains(expT) || expT.contains(gotT)
+        if (!titleOk) return false
+
+        val expA = normalizeForMatch(expectedArtist)
+        val gotA = normalizeForMatch(gotArtist)
+        if (expA.isEmpty() || expA == "unknown artist" || gotA.isEmpty()) return true
+        return gotA == expA || gotA.contains(expA) || expA.contains(gotA)
+    }
+
+    private fun normalizeForMatch(raw: String): String {
+        val nfd = Normalizer.normalize(raw.lowercase(Locale.ROOT), Normalizer.Form.NFD)
+            .replace(Regex("\\p{InCombiningDiacriticalMarks}+"), "")
+        return nfd
+            .replace(Regex("\\s*[\\(\\[][^\\)\\]]*[\\)\\]]"), " ")
+            .replace(Regex("[^\\p{L}\\p{N}\\s]"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
     }
 
     private fun extractPrimaryArtist(artist: String): String {
@@ -314,7 +346,7 @@ object OnlineCoverFetcher {
 
         for (rawQ in queries) {
             val q = URLEncoder.encode(rawQ, "UTF-8")
-            val jsonStr = httpGetText("https://api.deezer.com/search?q=$q&limit=4", errors) ?: continue
+            val jsonStr = httpGetText("https://api.deezer.com/search?q=$q&limit=6", errors) ?: continue
             val root = runCatching { JSONObject(jsonStr) }.getOrNull() ?: continue
             if (root.has("error")) {
                 errors.add("Deezer API error: ${root.optJSONObject("error")?.optString("message")}")
@@ -323,6 +355,10 @@ object OnlineCoverFetcher {
             val data = root.optJSONArray("data") ?: continue
             for (i in 0 until data.length()) {
                 val item = data.optJSONObject(i) ?: continue
+                val gotTitle = item.optString("title")
+                val gotArtist = item.optJSONObject("artist")?.optString("name").orEmpty()
+                if (!isCandidateMatch(artist, title, gotArtist, gotTitle)) continue
+
                 val album = item.optJSONObject("album") ?: continue
                 val coverUrl = album.optString("cover_big")
                     .ifBlank { album.optString("cover_medium") }
@@ -354,10 +390,14 @@ object OnlineCoverFetcher {
         if (artist.isBlank() && title.isBlank()) return null
         val term = if (artist.equals("Unknown Artist", ignoreCase = true)) title else "$artist $title".trim()
         val q = URLEncoder.encode(term, "UTF-8")
-        val jsonStr = httpGetText("https://itunes.apple.com/search?term=$q&entity=song&limit=4", errors) ?: return null
+        val jsonStr = httpGetText("https://itunes.apple.com/search?term=$q&entity=song&limit=6", errors) ?: return null
         val results = runCatching { JSONObject(jsonStr).optJSONArray("results") }.getOrNull() ?: return null
         for (i in 0 until results.length()) {
             val item = results.optJSONObject(i) ?: continue
+            val gotTitle = item.optString("trackName")
+            val gotArtist = item.optString("artistName")
+            if (!isCandidateMatch(artist, title, gotArtist, gotTitle)) continue
+
             val art100 = item.optString("artworkUrl100")
             if (art100.startsWith("http")) {
                 val art500 = art100.replace("100x100bb", "500x500bb")
