@@ -222,16 +222,25 @@ class AppDatabase private constructor(context: Context) :
         durationMs: Long,
         timestamp: Long
     ) {
-        if (durationMs <= 0L) return
+        if (durationMs < 50L) return
         withContext(Dispatchers.IO) {
             val cleanTitle = title.trim()
-            if (cleanTitle.isEmpty()) return@withContext
             val cleanArtist = sanitizeArtist(artist)
+            if (cleanTitle.isEmpty() ||
+                com.example.aimpwrapped.service.PlaybackTracker.isBlockedSystemEntry(cleanTitle, cleanArtist)
+            ) return@withContext
 
             synchronized(dbLock) {
                 val db = writableDatabase
                 db.beginTransaction()
                 try {
+                    if (!hasRecentPlayForZeroLocked(db, cleanTitle, cleanArtist, timestamp) ||
+                        hasRecentDuplicateZeroLocked(db, cleanTitle, cleanArtist, durationMs, timestamp)
+                    ) {
+                        db.setTransactionSuccessful()
+                        return@withContext
+                    }
+
                     val logValues = ContentValues().apply {
                         put("title", cleanTitle)
                         put("artist", cleanArtist)
@@ -577,7 +586,43 @@ class AppDatabase private constructor(context: Context) :
                 db.beginTransaction()
                 try {
                     if (replaceExisting) {
-                        db.delete("tracks", null, null)
+
+        // Convertir en isPlay = 1 les vraies ecoutes enregistrees par erreur avec isPlay = 0 (>= 20s, sans isPlay = 1 dans +/- 20 min)
+        db.execSQL(
+            """
+            UPDATE play_history
+            SET isPlay = 1
+            WHERE isPlay = 0
+              AND durationMs >= 20000
+              AND NOT EXISTS (
+                  SELECT 1
+                  FROM play_history p
+                  WHERE p.isPlay = 1
+                    AND LOWER(p.title) = LOWER(play_history.title)
+                    AND LOWER(p.artist) = LOWER(play_history.artist)
+                    AND ABS(p.playedAt - play_history.playedAt) <= 1200000
+              )
+            """.trimIndent()
+        )
+
+        // Nettoyer uniquement les micro-restes orphelins (< 20s) sans aucune lecture associee
+        db.execSQL(
+            """
+            DELETE FROM play_history
+            WHERE isPlay = 0
+              AND durationMs < 20000
+              AND NOT EXISTS (
+                  SELECT 1
+                  FROM play_history p
+                  WHERE p.isPlay = 1
+                    AND LOWER(p.title) = LOWER(play_history.title)
+                    AND LOWER(p.artist) = LOWER(play_history.artist)
+                    AND ABS(p.playedAt - play_history.playedAt) <= 1200000
+              )
+            """.trimIndent()
+        )
+
+        db.delete("tracks", null, null)
                         db.delete("play_history", null, null)
                     }
 
@@ -679,7 +724,221 @@ class AppDatabase private constructor(context: Context) :
         }
     }
 
+    override fun onOpen(db: SQLiteDatabase) {
+        super.onOpen(db)
+        if (!db.isReadOnly) {
+            cleanHistoryAndRebuildTracksLocked(db)
+        }
+    }
+    private fun hasRecentPlayForZeroLocked(
+        db: SQLiteDatabase,
+        title: String,
+        artist: String,
+        timestamp: Long
+    ): Boolean {
+        db.rawQuery(
+            """
+            SELECT 1 FROM play_history
+            WHERE LOWER(title) = LOWER(?)
+              AND LOWER(artist) = LOWER(?)
+              AND isPlay = 1
+              AND ABS(? - playedAt) <= 1800000
+            LIMIT 1
+            """.trimIndent(),
+            arrayOf(title, artist, timestamp.toString())
+        ).use { cursor ->
+            return cursor.moveToFirst()
+        }
+    }
+
+    private fun hasRecentDuplicateZeroLocked(
+        db: SQLiteDatabase,
+        title: String,
+        artist: String,
+        durationMs: Long,
+        timestamp: Long
+    ): Boolean {
+        db.rawQuery(
+            """
+            SELECT 1 FROM play_history h
+            WHERE LOWER(h.title) = LOWER(?)
+              AND LOWER(h.artist) = LOWER(?)
+              AND h.isPlay = 0
+              AND ABS(h.durationMs - ?) <= 500
+              AND ABS(? - h.playedAt) <= 60000
+              AND NOT EXISTS (
+                  SELECT 1 FROM play_history p
+                  WHERE p.isPlay = 1
+                    AND LOWER(p.title) = LOWER(?)
+                    AND LOWER(p.artist) = LOWER(?)
+                    AND p.playedAt > h.playedAt
+                    AND p.playedAt <= ?
+              )
+            LIMIT 1
+            """.trimIndent(),
+            arrayOf(
+                title,
+                artist,
+                durationMs.toString(),
+                timestamp.toString(),
+                title,
+                artist,
+                timestamp.toString()
+            )
+        ).use { cursor ->
+            return cursor.moveToFirst()
+        }
+    }
+
     private fun rebuildTracksFromHistoryLocked(db: SQLiteDatabase) {
+        cleanHistoryAndRebuildTracksLocked(db)
+    }
+
+    private fun cleanHistoryAndRebuildTracksLocked(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            DELETE FROM play_history
+            WHERE TRIM(title) = ''
+               OR durationMs < 50
+               OR LOWER(title) LIKE 'local://%'
+               OR LOWER(artist) LIKE 'local://%'
+               OR LOWER(title) LIKE 'content://%'
+               OR LOWER(title) LIKE 'file://%'
+               OR LOWER(title) LIKE '%mise \u00e0 jour de la biblioth\u00e8que%'
+               OR LOWER(title) LIKE '%updating music library%'
+            """.trimIndent()
+        )
+
+        class RawRow(
+            val id: Long,
+            val title: String,
+            val artist: String,
+            val durationMs: Long,
+            val playedAt: Long,
+            val isPlay: Int
+        )
+
+        val rows = ArrayList<RawRow>()
+        db.rawQuery(
+            "SELECT id, title, artist, durationMs, playedAt, isPlay FROM play_history ORDER BY playedAt ASC, id ASC",
+            null
+        ).use { c ->
+            while (c.moveToNext()) {
+                rows.add(
+                    RawRow(
+                        id = c.getLong(0),
+                        title = c.getString(1).orEmpty().trim(),
+                        artist = c.getString(2).orEmpty().trim(),
+                        durationMs = c.getLong(3),
+                        playedAt = c.getLong(4),
+                        isPlay = c.getInt(5)
+                    )
+                )
+            }
+        }
+
+        val idsToDelete = HashSet<Long>()
+        var i = 0
+        while (i < rows.size) {
+            val curr = rows[i]
+            if (curr.isPlay == 0 && curr.durationMs <= 10_000L) {
+                val burst = mutableListOf(curr)
+                var j = i + 1
+                while (
+                    j < rows.size &&
+                    rows[j].title.equals(curr.title, ignoreCase = true) &&
+                    rows[j].artist.equals(curr.artist, ignoreCase = true) &&
+                    rows[j].isPlay == 0 &&
+                    rows[j].durationMs <= 10_000L &&
+                    (rows[j].playedAt - rows[j - 1].playedAt) <= 15_000L
+                ) {
+                    burst.add(rows[j])
+                    j++
+                }
+
+                if (
+                    j < rows.size &&
+                    rows[j].title.equals(curr.title, ignoreCase = true) &&
+                    rows[j].artist.equals(curr.artist, ignoreCase = true) &&
+                    rows[j].isPlay == 1
+                ) {
+                    val burstSum = burst.sumOf { it.durationMs }
+                    if (burst.size >= 2 && rows[j].durationMs >= (burstSum * 1.5).toLong()) {
+                        burst.forEach { idsToDelete.add(it.id) }
+                        i = j + 1
+                        continue
+                    }
+                }
+            }
+            i++
+        }
+
+        var lastKeptZero: RawRow? = null
+        for (row in rows) {
+            if (row.id in idsToDelete) continue
+            if (row.isPlay == 0) {
+                val prev = lastKeptZero
+                if (
+                    prev != null &&
+                    prev.title.equals(row.title, ignoreCase = true) &&
+                    prev.artist.equals(row.artist, ignoreCase = true) &&
+                    kotlin.math.abs(prev.durationMs - row.durationMs) <= 500L &&
+                    kotlin.math.abs(row.playedAt - prev.playedAt) <= 180_000L
+                ) {
+                    idsToDelete.add(row.id)
+                    continue
+                }
+                lastKeptZero = row
+            } else {
+                lastKeptZero = null
+            }
+        }
+
+        if (idsToDelete.isNotEmpty()) {
+            idsToDelete.chunked(500).forEach { chunk ->
+                val placeholders = chunk.joinToString(",") { "?" }
+                db.execSQL(
+                    "DELETE FROM play_history WHERE id IN ($placeholders)",
+                    chunk.map { it.toString() }.toTypedArray()
+                )
+            }
+        }
+
+        // Convertir en isPlay = 1 les vraies ecoutes enregistrees par erreur avec isPlay = 0 (>= 20s, sans isPlay = 1 dans +/- 20 min)
+        db.execSQL(
+            """
+            UPDATE play_history
+            SET isPlay = 1
+            WHERE isPlay = 0
+              AND durationMs >= 20000
+              AND NOT EXISTS (
+                  SELECT 1
+                  FROM play_history p
+                  WHERE p.isPlay = 1
+                    AND LOWER(p.title) = LOWER(play_history.title)
+                    AND LOWER(p.artist) = LOWER(play_history.artist)
+                    AND ABS(p.playedAt - play_history.playedAt) <= 1200000
+              )
+            """.trimIndent()
+        )
+
+        // Nettoyer uniquement les micro-restes orphelins (< 20s) sans aucune lecture associee
+        db.execSQL(
+            """
+            DELETE FROM play_history
+            WHERE isPlay = 0
+              AND durationMs < 20000
+              AND NOT EXISTS (
+                  SELECT 1
+                  FROM play_history p
+                  WHERE p.isPlay = 1
+                    AND LOWER(p.title) = LOWER(play_history.title)
+                    AND LOWER(p.artist) = LOWER(play_history.artist)
+                    AND ABS(p.playedAt - play_history.playedAt) <= 1200000
+              )
+            """.trimIndent()
+        )
+
         db.delete("tracks", null, null)
         db.execSQL(
             """

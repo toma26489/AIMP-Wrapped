@@ -1182,16 +1182,51 @@ class MainActivity : AppCompatActivity() {
             dialog.dismiss()
             if (!LocalAudioArtResolver.hasAudioPermission(this)) {
                 ensureAudioPermissionAndScanCovers()
-            } else {
-                lifecycleScope.launch {
-                    val added = OnlineCoverFetcher.runDailyAutoCoverSyncIfNeeded(
-                        this@MainActivity,
-                        trackDao,
-                        force = true
-                    ).coerceAtLeast(0)
+                Toast.makeText(
+                    this,
+                    AppLocale.tr(
+                        "Please allow Music & Audio permission, then tap Rescan again.",
+                        "Autorisez l'accès Musique et audio, puis relancez Rescan.",
+                        "Разрешите доступ к музыке и аудио, затем нажмите Rescan снова."
+                    ),
+                    Toast.LENGTH_LONG
+                ).show()
+                return@setOnClickListener
+            }
+            com.example.aimpwrapped.ui.EnhancedCoverFinder.invalidateLocalCache()
+            lifecycleScope.launch {
+                val localAudioCount = withContext(Dispatchers.IO) {
+                    com.example.aimpwrapped.ui.EnhancedCoverFinder.getIndexedAudioCount(this@MainActivity)
+                }
+                Toast.makeText(
+                    this@MainActivity,
+                    AppLocale.tr(
+                        "Scanning $localAudioCount audio files...",
+                        "Analyse de $localAudioCount fichiers audio...",
+                        "Сканирование $localAudioCount аудиофайлов..."
+                    ),
+                    Toast.LENGTH_SHORT
+                ).show()
+                val added = OnlineCoverFetcher.runDailyAutoCoverSyncIfNeeded(
+                    this@MainActivity,
+                    trackDao,
+                    force = true
+                ).coerceAtLeast(0)
+                val diag = OnlineCoverFetcher.lastSyncDiagnostic
+                if (added == 0 && !diag.isNullOrBlank()) {
+                    MaterialAlertDialogBuilder(this@MainActivity)
+                        .setTitle(AppLocale.tr("Cover Sync Diagnostic", "Diagnostic des pochettes", "Диагностика обложек"))
+                        .setMessage("Local audio files found: $localAudioCount\n$diag")
+                        .setPositiveButton("OK", null)
+                        .show()
+                } else {
                     Toast.makeText(
                         this@MainActivity,
-                        AppLocale.tr("Covers synced (+$added new found)!", "Pochettes synchronisées (+$added nouvelle(s) trouvée(s)) !", "Обложки синхронизированы (найдено новых: +$added)!"),
+                        AppLocale.tr(
+                            "Covers synced (+$added new found)!",
+                            "Pochettes synchronisées (+$added nouvelle(s) trouvée(s)) !",
+                            "Обложки синхронизированы (найдено новых: +$added)!"
+                        ),
                         Toast.LENGTH_LONG
                     ).show()
                 }

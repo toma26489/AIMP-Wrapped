@@ -8,6 +8,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlin.math.abs
 
 class PlaybackTracker(
     private val scope: CoroutineScope,
@@ -27,9 +28,12 @@ class PlaybackTracker(
 
     private var lastAccountedRealtimeMs: Long = 0L
     private var currentSessionListenedMs: Long = 0L
-    private var initialPositionMs: Long = 0L
     private var maxReachedPositionMs: Long = 0L
     private var lastObservedPositionMs: Long = -1L
+
+    private var lastZeroTrackKey: String? = null
+    private var lastZeroDurationMs: Long = 0L
+    private var lastZeroRealtimeMs: Long = 0L
 
     private var tickerJob: Job? = null
 
@@ -41,18 +45,39 @@ class PlaybackTracker(
     ) {
         val cleanTitle = title.trim()
         val cleanArtist = AppDatabase.sanitizeArtist(artist)
-        if (cleanTitle.isEmpty()) return
+        if (cleanTitle.isEmpty() || isBlockedSystemEntry(cleanTitle, cleanArtist)) {
+            if (isCurrentlyPlaying) {
+                accumulateRealtime(SystemClock.elapsedRealtime())
+                isCurrentlyPlaying = false
+            }
+            finalizeCurrentSession()
+            resetSessionState()
+            stopTicker()
+            return
+        }
 
         val nowRealtime = SystemClock.elapsedRealtime()
-        val newKey = buildTrackKey(cleanTitle, cleanArtist)
+        val effectiveArtist = if (
+            activeTrackKey != null &&
+            activeTitle.equals(cleanTitle, ignoreCase = true) &&
+            cleanArtist.equals("Artiste inconnu", ignoreCase = true) &&
+            activeArtist.isNotBlank() &&
+            !activeArtist.equals("Artiste inconnu", ignoreCase = true)
+        ) {
+            activeArtist
+        } else {
+            cleanArtist
+        }
+
+        val newKey = buildTrackKey(cleanTitle, effectiveArtist)
         val stateCode = playbackState?.state ?: PlaybackState.STATE_NONE
         val isPlaying = stateCode == PlaybackState.STATE_PLAYING
         val positionMs = playbackState?.position ?: -1L
 
-        // 1. Changement de morceau : finaliser le morceau précédent et vider le reliquat de durée
         if (activeTrackKey != null && activeTrackKey != newKey) {
             if (isCurrentlyPlaying) {
                 accumulateRealtime(nowRealtime)
+                isCurrentlyPlaying = false
             }
             finalizeCurrentSession()
             resetSessionState()
@@ -62,50 +87,43 @@ class PlaybackTracker(
             if (activeTrackKey != newKey) {
                 activeTrackKey = newKey
                 activeTitle = cleanTitle
-                activeArtist = cleanArtist
+                activeArtist = effectiveArtist
                 activeTrackDurationMs = if (trackDurationMs > 5_000L) {
                     trackDurationMs
                 } else {
-                    resolveTrackDurationMs(cleanTitle, cleanArtist)
+                    resolveTrackDurationMs(cleanTitle, effectiveArtist)
                 }
                 hasValidatedCurrentListen = false
                 alreadyDispatchedDurationMs = 0L
                 currentSessionListenedMs = 0L
-                val safeStartPos = if (positionMs > 0L) positionMs else 0L
-                initialPositionMs = safeStartPos
+                val safeStartPos = if (positionMs in 1L..10_000L) positionMs else 0L
                 maxReachedPositionMs = safeStartPos
-                lastObservedPositionMs = positionMs
+                lastObservedPositionMs = safeStartPos
             } else {
                 if (isCurrentlyPlaying) {
                     accumulateRealtime(nowRealtime)
                 }
                 activeTitle = cleanTitle
-                activeArtist = cleanArtist
+                activeArtist = effectiveArtist
                 if (trackDurationMs > 5_000L && activeTrackDurationMs <= 5_000L) {
                     activeTrackDurationMs = trackDurationMs
                 }
 
-                // Détection d'une boucle (Repeat 1) uniquement après avoir dépassé >= 75 % de la piste
-                val nearEndThreshold = if (activeTrackDurationMs > 10_000L) {
-                    (activeTrackDurationMs * 0.75).toLong()
-                } else {
-                    25_000L
-                }
                 val jumpedBackToStart = positionMs in 0L..5_000L &&
-                    maxReachedPositionMs >= nearEndThreshold &&
-                    currentSessionListenedMs >= nearEndThreshold
+                    lastObservedPositionMs > 15_000L &&
+                    currentSessionListenedMs >= 15_000L
 
                 if (hasValidatedCurrentListen && jumpedBackToStart) {
-                    flushRemainingListeningTime()
+                    flushRemainingListeningTime(nowRealtime)
                     hasValidatedCurrentListen = false
                     alreadyDispatchedDurationMs = 0L
                     currentSessionListenedMs = 0L
                     val safePos = positionMs.coerceAtLeast(0L)
-                    initialPositionMs = safePos
                     maxReachedPositionMs = safePos
-                } else if (positionMs > maxReachedPositionMs) {
+                } else if (positionMs > maxReachedPositionMs && positionMs <= currentSessionListenedMs + 10_000L) {
                     maxReachedPositionMs = positionMs
                 }
+
                 if (positionMs >= 0L) {
                     lastObservedPositionMs = positionMs
                 }
@@ -119,14 +137,11 @@ class PlaybackTracker(
             if (isCurrentlyPlaying) {
                 accumulateRealtime(nowRealtime)
                 isCurrentlyPlaying = false
-            }
-            if (positionMs > maxReachedPositionMs) {
-                maxReachedPositionMs = positionMs
+                finalizeCurrentSession(nowRealtime)
             }
             if (positionMs >= 0L) {
                 lastObservedPositionMs = positionMs
             }
-            finalizeCurrentSession()
             lastAccountedRealtimeMs = 0L
             stopTicker()
         }
@@ -137,8 +152,8 @@ class PlaybackTracker(
         if (isCurrentlyPlaying) {
             accumulateRealtime(nowRealtime)
             isCurrentlyPlaying = false
+            finalizeCurrentSession(nowRealtime)
         }
-        finalizeCurrentSession()
         lastAccountedRealtimeMs = 0L
         stopTicker()
     }
@@ -156,7 +171,6 @@ class PlaybackTracker(
         hasValidatedCurrentListen = false
         alreadyDispatchedDurationMs = 0L
         currentSessionListenedMs = 0L
-        initialPositionMs = 0L
         maxReachedPositionMs = 0L
         lastObservedPositionMs = -1L
         lastAccountedRealtimeMs = 0L
@@ -187,11 +201,9 @@ class PlaybackTracker(
         val rawDelta = nowRealtime - lastAccountedRealtimeMs
         lastAccountedRealtimeMs = nowRealtime
 
-        if (rawDelta in 250L..MAX_SINGLE_FLUSH_MS) {
+        if (rawDelta in MIN_SEGMENT_MS..MAX_SINGLE_FLUSH_MS) {
             currentSessionListenedMs += rawDelta
-            if (maxReachedPositionMs >= 0L) {
-                maxReachedPositionMs += rawDelta
-            }
+            maxReachedPositionMs += rawDelta
         }
     }
 
@@ -214,41 +226,54 @@ class PlaybackTracker(
             }
         }
 
-        val boundedPositionProgress = minOf(
-            maxReachedPositionMs,
-            initialPositionMs + currentSessionListenedMs + 5_000L
-        )
-        val effectiveProgressMs = maxOf(currentSessionListenedMs, boundedPositionProgress)
+        val effectiveProgressMs = currentSessionListenedMs
 
         if (activeTrackDurationMs > 5_000L) {
-            val requiredMs = (activeTrackDurationMs * COMPLETION_RATIO).toLong().coerceAtLeast(10_000L)
+            val requiredMs = (activeTrackDurationMs * COMPLETION_RATIO).toLong().coerceAtLeast(MIN_VALID_PLAY_MS)
             if (effectiveProgressMs >= requiredMs) {
                 hasValidatedCurrentListen = true
+                lastZeroTrackKey = null
+                lastZeroDurationMs = 0L
                 val initialLoggedMs = computeCappedRealDurationMs()
-                alreadyDispatchedDurationMs = initialLoggedMs
-                dispatchCompletedPlay(activeTitle, activeArtist, initialLoggedMs)
+                if (initialLoggedMs >= MIN_SEGMENT_MS) {
+                    alreadyDispatchedDurationMs = initialLoggedMs
+                    dispatchCompletedPlay(activeTitle, activeArtist, initialLoggedMs)
+                }
             }
         } else if (effectiveProgressMs >= FALLBACK_COMPLETE_MS) {
             hasValidatedCurrentListen = true
-            val initialLoggedMs = currentSessionListenedMs.coerceAtLeast(effectiveProgressMs)
-            alreadyDispatchedDurationMs = initialLoggedMs
-            dispatchCompletedPlay(activeTitle, activeArtist, initialLoggedMs)
+            val initialLoggedMs = currentSessionListenedMs
+            if (initialLoggedMs >= MIN_SEGMENT_MS) {
+                alreadyDispatchedDurationMs = initialLoggedMs
+                dispatchCompletedPlay(activeTitle, activeArtist, initialLoggedMs)
+            }
         }
     }
 
-    private fun flushRemainingListeningTime() {
-        if (!hasValidatedCurrentListen || activeTrackKey == null || activeTitle.isBlank()) return
+    private fun flushRemainingListeningTime(nowRealtime: Long = SystemClock.elapsedRealtime()) {
+        val trackKey = activeTrackKey ?: return
+        if (!hasValidatedCurrentListen || activeTitle.isBlank()) return
+
         val totalCapped = computeCappedRealDurationMs()
         val extraMs = totalCapped - alreadyDispatchedDurationMs
-        if (extraMs >= 1_000L) {
-            alreadyDispatchedDurationMs = totalCapped
-            onAddListeningTime(activeTitle, activeArtist, extraMs)
-        }
+        if (extraMs < MIN_RESIDUAL_FLUSH_MS) return
+
+        val isDuplicateZero = lastZeroTrackKey == trackKey &&
+            abs(lastZeroDurationMs - extraMs) <= 500L &&
+            (nowRealtime - lastZeroRealtimeMs) <= DUPLICATE_ZERO_WINDOW_MS
+
+        alreadyDispatchedDurationMs = totalCapped
+        if (isDuplicateZero) return
+
+        lastZeroTrackKey = trackKey
+        lastZeroDurationMs = extraMs
+        lastZeroRealtimeMs = nowRealtime
+        onAddListeningTime(activeTitle, activeArtist, extraMs)
     }
 
-    private fun finalizeCurrentSession() {
+    private fun finalizeCurrentSession(nowRealtime: Long = SystemClock.elapsedRealtime()) {
         evaluateAndCommitListenIfComplete()
-        flushRemainingListeningTime()
+        flushRemainingListeningTime(nowRealtime)
     }
 
     private fun dispatchCompletedPlay(title: String, artist: String, durationMs: Long) {
@@ -269,8 +294,29 @@ class PlaybackTracker(
 
     companion object {
         private const val TICK_INTERVAL_MS = 3_000L
+        private const val MIN_SEGMENT_MS = 50L
+        private const val MIN_RESIDUAL_FLUSH_MS = 1_000L
+        private const val MIN_VALID_PLAY_MS = 10_000L
         private const val COMPLETION_RATIO = 0.80
         private const val FALLBACK_COMPLETE_MS = 45_000L
         private const val MAX_SINGLE_FLUSH_MS = 30L * 60L * 1000L
+        private const val DUPLICATE_ZERO_WINDOW_MS = 60_000L
+
+        private val BLOCKED_PREFIXES = listOf("local://", "content://", "file://", "http://", "https://")
+        private val BLOCKED_EXACT_TITLES = setOf("aimp")
+        private val BLOCKED_SUBSTRING_TITLES = listOf(
+            "mise à jour de la bibliothèque",
+            "updating music library"
+        )
+
+        fun isBlockedSystemEntry(title: String, artist: String): Boolean {
+            val lt = title.trim().lowercase()
+            val la = artist.trim().lowercase()
+            if (lt.isEmpty()) return true
+            if (lt in BLOCKED_EXACT_TITLES) return true
+            if (BLOCKED_PREFIXES.any { lt.startsWith(it) || la.startsWith(it) }) return true
+            if (BLOCKED_SUBSTRING_TITLES.any { lt.contains(it) }) return true
+            return false
+        }
     }
 }

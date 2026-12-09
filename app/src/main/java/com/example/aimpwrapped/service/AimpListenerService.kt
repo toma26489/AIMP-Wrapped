@@ -110,19 +110,23 @@ class AimpListenerService : NotificationListenerService() {
 
         val extras = sbn.notification.extras
         if (extras != null) {
-            val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim()
-            val artist = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.trim()
-
-            if (!title.isNullOrEmpty()) {
-                lastNotificationTitle = title
-                lastNotificationArtist = artist?.ifEmpty { "Artiste inconnu" } ?: "Artiste inconnu"
-            }
-
             val token = BundleCompat.getParcelable(
                 extras,
                 Notification.EXTRA_MEDIA_SESSION,
                 MediaSession.Token::class.java
             )
+            val isMediaNotification = token != null ||
+                sbn.notification.category == Notification.CATEGORY_TRANSPORT
+
+            if (!isMediaNotification) return
+
+            val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim()
+            val artist = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.trim()
+
+            if (!title.isNullOrEmpty() && !PlaybackTracker.isBlockedSystemEntry(title, artist.orEmpty())) {
+                lastNotificationTitle = title
+                lastNotificationArtist = artist?.ifEmpty { "Artiste inconnu" } ?: "Artiste inconnu"
+            }
 
             if (token != null) {
                 if (activeController?.sessionToken != token) {
@@ -188,6 +192,8 @@ class AimpListenerService : NotificationListenerService() {
             artist = lastNotificationArtist ?: "Artiste inconnu"
         }
 
+        if (PlaybackTracker.isBlockedSystemEntry(title, artist)) return
+
         resolveAlbumArt(metadata, title, artist)
 
         val metaDurationMs = metadata?.getLong(MediaMetadata.METADATA_KEY_DURATION) ?: 0L
@@ -204,14 +210,18 @@ class AimpListenerService : NotificationListenerService() {
     }
 
     private fun resolveAlbumArt(metadata: MediaMetadata?, title: String, artist: String) {
+        if (title.isBlank()) return
         val artKey = "${AppDatabase.sanitizeArtist(artist).lowercase()}|${title.trim().lowercase()}"
-        val alreadyCached = AlbumArtStorage.hasCachedTrackArt(applicationContext, title, artist)
-        if (lastResolvedArtKey == artKey && alreadyCached) return
+
+        if (AlbumArtStorage.hasCachedTrackArt(applicationContext, title, artist)) {
+            lastResolvedArtKey = artKey
+            return
+        }
 
         val metaBitmap = extractFromMetadata(metadata)
         if (metaBitmap != null) {
             val safe = AlbumArtStorage.toSoftwareBitmap(metaBitmap)
-            if (safe != null) {
+            if (safe != null && !isAimpPlaceholderIcon(safe)) {
                 lastResolvedArtKey = artKey
                 AlbumArtStorage.saveAlbumArt(applicationContext, title, artist, safe)
                 return
@@ -222,8 +232,10 @@ class AimpListenerService : NotificationListenerService() {
         lastResolvedArtKey = artKey
 
         dbScope.launch {
-            val localCover = LocalAudioArtResolver.findCoverForTrack(applicationContext, title, artist)
-            if (localCover != null) {
+            if (AlbumArtStorage.hasCachedTrackArt(applicationContext, title, artist)) return@launch
+            val localCover = com.example.aimpwrapped.ui.EnhancedCoverFinder.findCoverBitmap(applicationContext, title, artist)
+                ?: LocalAudioArtResolver.findCoverForTrack(applicationContext, title, artist)
+            if (localCover != null && !AlbumArtStorage.hasCachedTrackArt(applicationContext, title, artist)) {
                 AlbumArtStorage.saveAlbumArt(applicationContext, title, artist, localCover)
             }
         }
@@ -233,13 +245,43 @@ class AimpListenerService : NotificationListenerService() {
         if (metadata == null) return null
         val directBitmap = metadata.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART)
             ?: metadata.getBitmap(MediaMetadata.METADATA_KEY_ART)
-            ?: metadata.getBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON)
         if (directBitmap != null) return directBitmap
 
         val uriString = metadata.getString(MediaMetadata.METADATA_KEY_ALBUM_ART_URI)
             ?: metadata.getString(MediaMetadata.METADATA_KEY_ART_URI)
-            ?: metadata.getString(MediaMetadata.METADATA_KEY_DISPLAY_ICON_URI)
         return loadBitmapFromUriString(uriString)
+    }
+
+    private fun isAimpPlaceholderIcon(bmp: Bitmap): Boolean {
+        if (bmp.width < 64 || bmp.height < 64) return true
+        val w = bmp.width
+        val h = bmp.height
+        val corner = bmp.getPixel(2, 2)
+        if (bmp.getPixel(w - 3, 2) != corner ||
+            bmp.getPixel(2, h - 3) != corner ||
+            bmp.getPixel(w - 3, h - 3) != corner
+        ) {
+            return false
+        }
+        var sameAsCorner = 0
+        var coloredPixels = 0
+        var total = 0
+        val stepX = (w / 16).coerceAtLeast(1)
+        val stepY = (h / 16).coerceAtLeast(1)
+        for (y in 0 until h step stepY) {
+            for (x in 0 until w step stepX) {
+                val p = bmp.getPixel(x, y)
+                total++
+                if (p == corner) sameAsCorner++
+                val r = (p shr 16) and 0xFF
+                val g = (p shr 8) and 0xFF
+                val b = p and 0xFF
+                if (maxOf(r, maxOf(g, b)) - minOf(r, minOf(g, b)) > 18) {
+                    coloredPixels++
+                }
+            }
+        }
+        return total > 0 && coloredPixels == 0 && (sameAsCorner * 100 / total) >= 80
     }
 
     private fun loadBitmapFromUriString(uriString: String?): Bitmap? {

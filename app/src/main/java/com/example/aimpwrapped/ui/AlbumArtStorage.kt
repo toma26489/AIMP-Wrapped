@@ -288,14 +288,56 @@ object AlbumArtStorage {
     }
 
     private fun writeJpeg(bitmap: Bitmap, file: File) {
-        FileOutputStream(file).use { out ->
-            bitmap.compress(Bitmap.CompressFormat.JPEG, 88, out)
+        val tmpFile = File(file.parentFile, "${file.name}.tmp")
+        FileOutputStream(tmpFile).use { out ->
+            if (!bitmap.compress(Bitmap.CompressFormat.JPEG, 88, out)) {
+                throw IllegalStateException("JPEG compression failed")
+            }
+            out.flush()
+        }
+        if (tmpFile.exists() && tmpFile.length() > 0L) {
+            if (file.exists()) file.delete()
+            if (!tmpFile.renameTo(file)) {
+                tmpFile.copyTo(file, overwrite = true)
+                tmpFile.delete()
+            }
+        } else {
+            tmpFile.delete()
         }
     }
 
     private fun sha256Short(input: String): String {
         val digest = MessageDigest.getInstance("SHA-256").digest(input.toByteArray(Charsets.UTF_8))
         return digest.take(8).joinToString("") { "%02x".format(it) }
+    }
+
+    fun repairArtistCoversFromTracks(context: Context, tracks: List<TrackEntity>): Int {
+        val dir = File(context.filesDir, "album_art")
+        if (!dir.exists()) return 0
+        var repaired = 0
+        for (track in tracks) {
+            val cleanTitle = track.title.trim()
+            val cleanArtist = AppDatabase.sanitizeArtist(track.artist)
+            if (cleanTitle.isEmpty() || cleanArtist.equals("Unknown Artist", ignoreCase = true)) continue
+
+            val artistKey = "artist_${sha256Short(cleanArtist.lowercase())}"
+            val artistFile = File(dir, "$artistKey.jpg")
+            if (artistFile.exists() && artistFile.length() > 0L) continue
+
+            val trackKey = "track_${sha256Short("${cleanArtist.lowercase()}|${cleanTitle.lowercase()}")}"
+            val trackFile = File(dir, "$trackKey.jpg")
+            if (trackFile.exists() && trackFile.length() > 0L) {
+                runCatching {
+                    trackFile.copyTo(artistFile, overwrite = true)
+                    BitmapFactory.decodeFile(artistFile.absolutePath)?.let { memoryCache.put(artistKey, it) }
+                    repaired++
+                }
+            }
+        }
+        if (repaired > 0) {
+            artUpdatedFlow.update { it + 1 }
+        }
+        return repaired
     }
 
     suspend fun forceRescanAllTracksArt(context: Context, tracks: List<TrackEntity>) {
